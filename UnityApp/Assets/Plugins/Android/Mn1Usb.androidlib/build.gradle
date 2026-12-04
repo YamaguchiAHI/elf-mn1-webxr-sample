@@ -1,0 +1,16 @@
+apply plugin: 'com.android.library'
+
+android {
+    namespace 'com.ahi.mn1usb'
+    compileSdk 35
+    defaultConfig {
+        minSdk 28
+    }
+    // The manifest and resources sit at this folder's top level (not src/main).
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            res.srcDirs = ['res']
+        }
+    }
+}

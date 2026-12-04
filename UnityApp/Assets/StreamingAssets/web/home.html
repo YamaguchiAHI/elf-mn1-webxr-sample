@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+<title>ホーム</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="brand">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.6l8.2 4.7v9.4L12 21.4l-8.2-4.7V7.3zM3.8 7.3L12 12l8.2-4.7M12 12v9.4"/></svg>
+  <h1>MN1 Browser</h1>
+</div>
+
+<form class="search" id="search" autocomplete="off">
+  <input id="q" type="search" enterkeyhint="go" placeholder="検索または URL を入力" aria-label="検索または URL を入力">
+  <button type="button" class="icon-button" id="scan" aria-label="QR コードを読む">
+    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M9.5 6.5v3h-3v-3h3M11 5H5v6h6V5zm-1.5 9.5v3h-3v-3h3M11 13H5v6h6v-6zm6.5-6.5v3h-3v-3h3M19 5h-6v6h6V5zm-6 8h1.5v1.5H13V13zm1.5 1.5H16V16h-1.5v-1.5zM16 13h1.5v1.5H16V13zm-3 3h1.5v1.5H13V16zm1.5 1.5H16V19h-1.5v-1.5zM16 16h1.5v1.5H16V16zm1.5-1.5H19V16h-1.5v-1.5zm0 3H19V19h-1.5v-1.5zM22 7h-2V4h-3V2h5v5zm0 15v-5h-2v3h-3v2h5zM2 22h5v-2H4v-3H2v5zM2 2v5h2V4h3V2H2z"/></svg>
+  </button>
+</form>
+
+<h2>ブックマーク</h2>
+<div class="tiles" id="tiles"></div>
+<p class="empty" id="empty" hidden>ページを開いて、メニュー（︙）の ☆ で追加できます。</p>
+
+<h2>ELF-MN1 向けサンプル</h2>
+<a class="card" href="/samples/three/index.html">
+  <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.6l8.2 4.7v9.4L12 21.4l-8.2-4.7V7.3zM3.8 7.3L12 12l8.2-4.7M12 12v9.4"/></svg></div>
+  <div><b>three.js サンプル</b><span>three.js の WebXR で作った立体の小物。パネルの上に浮かびます</span></div>
+</a>
+<a class="card" href="/samples/cube/index.html">
+  <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M4 16h16M10 4v16M16 4v16"/></svg></div>
+  <div><b>WebGL サンプル</b><span>ライブラリを使わない、いちばん小さい例。実寸の立方体とパネルの格子</span></div>
+</a>
+
+<p class="note">ELF-MN1 には、開いているページがそのまま映ります。ELF-MN1 向けに作られたサイトでは、ページの「立体表示」ボタンで立体になります。</p>
+
+<div class="footer"><a href="about.html">このアプリについて</a></div>
+
+<script>
+'use strict';
+// MN1Home: the app's channel for its own pages only (bookmarks, opening, the QR reader).
+const home = window.MN1Home;
+const tiles = document.getElementById('tiles');
+
+function host(url) {
+  try { const u = new URL(url); return u.hostname === 'appassets.androidplatform.net' ? 'MN1 Browser' : u.hostname.replace(/^www\./, ''); }
+  catch (_) { return url; }
+}
+
+function show(items) {
+  tiles.textContent = '';
+  document.getElementById('empty').hidden = items.length > 0;
+  for (const it of items.slice(0, 12)) {
+    const a = document.createElement('a');
+    a.className = 'tile';
+    a.href = it.url;
+    const badge = document.createElement('div');
+    badge.className = 'badge';
+    badge.textContent = Array.from((it.title || host(it.url)).trim())[0] || '?';
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = it.title || host(it.url);
+    a.append(badge, name);
+    tiles.append(a);
+  }
+}
+
+if (home) {
+  home.addEventListener('message', e => {
+    const m = JSON.parse(e.data);
+    if (m.t === 'bookmarks') show(m.items);
+  });
+  const ask = () => home.postMessage(JSON.stringify({ t: 'bookmarks' }));
+  ask();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) ask(); });
+  window.addEventListener('pageshow', ask);
+}
+
+document.getElementById('scan').addEventListener('click', () => {
+  if (home) home.postMessage(JSON.stringify({ t: 'scan' }));
+});
+
+document.getElementById('search').addEventListener('submit', e => {
+  e.preventDefault();
+  const q = document.getElementById('q').value.trim();
+  if (!q) return;
+  let url;
+  if (/^https?:\/\/\S+$/i.test(q)) url = q;
+  else if (!/\s/.test(q) && /^[^\s/]+\.[^\s/]{2,}(\/.*)?$/.test(q)) url = 'https://' + q;
+  else url = 'https://www.google.com/search?q=' + encodeURIComponent(q);
+  location.href = url;
+});
+</script>
+</body>
+</html>

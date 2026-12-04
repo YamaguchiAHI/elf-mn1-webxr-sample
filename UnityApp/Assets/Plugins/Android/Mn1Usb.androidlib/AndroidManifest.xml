@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lets Android offer this app when the ELF-MN1's USB serial device (Sony 054C:1023) is plugged
+     in. Accepting that prompt grants the app the USB permission the SR Display runtime needs
+     (on the AYANEO Pocket DMG the runtime's own permission request is denied at once, with no
+     dialog). Merged into Unity's activity. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name="com.unity3d.player.UnityPlayerGameActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" android:resource="@xml/sr_display_usb" />
+        </activity>
+    </application>
+</manifest>

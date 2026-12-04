@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ELF-MN1 WebGL サンプル</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.7 system-ui, sans-serif; margin: 0 auto; padding: 24px 20px; max-width: 640px; }
+  h1 { font-size: 22px; margin: 0 0 8px; }
+  button { font: bold 17px system-ui, sans-serif; padding: 14px 20px; border: 0; border-radius: 28px; background: #1a73e8; color: #fff; width: 100%; }
+  button:disabled { background: #9aa0a6; }
+  .note { opacity: .7; font-size: 14px; }
+  canvas { display: none; }
+</style>
+</head>
+<body>
+<h1>ELF-MN1 WebGL サンプル</h1>
+<p>標準の WebXR API と WebGL2 だけで書いた、いちばん小さい例です。ELF-MN1 の上に、実寸の立方体（一辺 2 cm）がパネルから 2 cm 浮いて見えます。白い枠はパネルの縁です。</p>
+<p><button id="enter" disabled>確認中…</button></p>
+<p class="note" id="info"></p>
+<p class="note" id="msg"></p>
+<p class="note">MN1 Browser アプリで開いてください。立体表示を始めると、このサイトに目の位置を送ってよいか、アプリが確認します。</p>
+<canvas id="c"></canvas>
+<script>
+// A site made for the ELF-MN1: the world is real size (metres), its origin the panel's centre,
+// y up, the viewer on +z; MN1.panel gives the panel's width, height and lean.
+const enter = document.getElementById('enter'), info = document.getElementById('info'), msg = document.getElementById('msg');
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: true });
+
+function ready() {
+  if (!window.MN1 || !navigator.xr) { enter.textContent = 'MN1 Browser アプリで開いてください'; return; }
+  navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+    enter.disabled = !ok;
+    enter.textContent = ok ? 'ELF-MN1 で立体表示' : '立体表示できません';
+  });
+  // the polyfill's session ends by its own button, the back key, or leaving the page
+  setInterval(() => {
+    const p = MN1.panel;
+    info.textContent = p ? `パネル ${(p.width * 100).toFixed(1)} × ${(p.height * 100).toFixed(1)} cm、傾き ${p.tilt.toFixed(0)}°` : 'ELF-MN1 の接続待ち';
+  }, 500);
+}
+ready();
+
+// ---- drawing (plain WebGL2) ----
+const vs = `#version 300 es
+in vec3 p; in vec3 n; in vec3 c; uniform mat4 VP, M; out vec3 vc; out vec3 vn;
+void main(){ vc = c; vn = normalize(mat3(M) * n); gl_Position = VP * M * vec4(p, 1.0); }`;
+const fs = `#version 300 es
+precision highp float; in vec3 vc; in vec3 vn; uniform float lit; out vec4 o;
+void main(){ float l = mix(1.0, 0.45 + 0.55 * max(dot(normalize(vn), normalize(vec3(0.3, 1.0, 0.5))), 0.0), lit); o = vec4(vc * l, 1.0); }`;
+function sh(t, s) { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; }
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog);
+const U = { VP: gl.getUniformLocation(prog, 'VP'), M: gl.getUniformLocation(prog, 'M'), lit: gl.getUniformLocation(prog, 'lit') };
+function mesh(d) {
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(d), gl.STATIC_DRAW);
+  [['p', 0], ['n', 12], ['c', 24]].forEach(([k, o]) => { const l = gl.getAttribLocation(prog, k); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 36, o); });
+  return { vao, count: d.length / 9 };
+}
+const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const cubeData = [];
+for (const [nr, col] of [[[1, 0, 0], [0.95, 0.35, 0.3]], [[-1, 0, 0], [0.3, 0.8, 0.95]], [[0, 1, 0], [0.95, 0.9, 0.35]],
+  [[0, -1, 0], [0.6, 0.4, 0.9]], [[0, 0, 1], [0.35, 0.9, 0.45]], [[0, 0, -1], [0.95, 0.55, 0.85]]]) {
+  const u = nr[0] ? [0, 1, 0] : [1, 0, 0], v = cr(nr, u);
+  const q = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => nr.map((c, i) => c + u[i] * x + v[i] * y));
+  for (const i of [0, 1, 2, 0, 2, 3]) cubeData.push(...q[i], ...nr, ...col);
+}
+const cube = mesh(cubeData);
+let lines = null, linesFor = '';
+function panelLines(p) {
+  const key = p.width + ',' + p.height + ',' + p.tilt;
+  if (key === linesFor) return lines;
+  linesFor = key;
+  const t = p.tilt * Math.PI / 180, up = [0, Math.cos(t), -Math.sin(t)], W = p.width, H = p.height, d = [];
+  const at = (x, y) => [x * W, up[1] * y * H, up[2] * y * H];
+  const line = (a, b, col) => d.push(...a, 0, 0, 1, ...col, ...b, 0, 0, 1, ...col);
+  for (let i = 0; i <= 6; i++) { const c = i % 6 ? [0.25, 0.4, 0.6] : [1, 1, 1]; line(at(i / 6 - 0.5, -0.5), at(i / 6 - 0.5, 0.5), c); }
+  for (let i = 0; i <= 12; i++) { const c = i % 12 ? [0.25, 0.4, 0.6] : [1, 1, 1]; line(at(-0.5, i / 12 - 0.5), at(0.5, i / 12 - 0.5), c); }
+  return (lines = mesh(d));
+}
+function model(pos, size, a) {
+  const c = Math.cos(a) * size, s = Math.sin(a) * size;
+  return new Float32Array([c, 0, -s, 0, 0, size, 0, 0, s, 0, c, 0, pos[0], pos[1], pos[2], 1]);
+}
+function m4(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; }
+
+// ---- the WebXR session ----
+// Why a session did not start, for the user.
+function whyNot(e) {
+  if (e.name === 'NotAllowedError') return '立体表示が許可されませんでした。';
+  if (window.MN1 && !MN1.panel) return 'ELF-MN1 が接続されていません。メニューの「ELF-MN1」から接続してください。';
+  return '立体表示を始められませんでした（' + e.message + '）';
+}
+enter.addEventListener('click', async () => {
+  let session;
+  try {
+    session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+  } catch (e) {
+    msg.textContent = whyNot(e);
+    return;
+  }
+  msg.textContent = '';
+  enter.disabled = true;
+  session.addEventListener('end', () => { enter.disabled = false; });
+  await gl.makeXRCompatible();
+  const layer = new XRWebGLLayer(session, gl);
+  session.updateRenderState({ baseLayer: layer, depthNear: 0.005, depthFar: 10 });
+  const space = await session.requestReferenceSpace('local');
+  session.requestAnimationFrame(function frame(t, xrFrame) {
+    session.requestAnimationFrame(frame);
+    const pose = xrFrame.getViewerPose(space);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const p = MN1.panel;
+    if (!pose || !p) return;
+    const tl = p.tilt * Math.PI / 180, normal = [0, Math.sin(tl), Math.cos(tl)], up = [0, Math.cos(tl), -Math.sin(tl)];
+    gl.enable(gl.DEPTH_TEST);
+    gl.useProgram(prog);
+    for (const view of pose.views) {
+      const vp = layer.getViewport(view);
+      gl.viewport(vp.x, vp.y, vp.width, vp.height);
+      gl.uniformMatrix4fv(U.VP, false, m4(view.projectionMatrix, view.transform.inverse.matrix));
+      gl.uniform1f(U.lit, 0);
+      gl.uniformMatrix4fv(U.M, false, model([0, 0, 0], 1, 0));
+      const pl = panelLines(p); gl.bindVertexArray(pl.vao); gl.drawArrays(gl.LINES, 0, pl.count);
+      gl.uniform1f(U.lit, 1);
+      gl.bindVertexArray(cube.vao);
+      // a 2 cm cube 2 cm in front of the panel's centre, smaller ones on the panel and behind it
+      gl.uniformMatrix4fv(U.M, false, model(normal.map(v => v * 0.02), 0.01, t * 0.0008));
+      gl.drawArrays(gl.TRIANGLES, 0, cube.count);
+      for (const [x, y, z] of [[-0.022, -0.045, 0.004], [0.022, -0.045, 0.004], [-0.022, 0.045, -0.02], [0.022, 0.045, -0.02]]) {
+        const pos = [x, up[1] * y + normal[1] * z, up[2] * y + normal[2] * z];
+        gl.uniformMatrix4fv(U.M, false, model(pos, 0.004, -t * 0.0012));
+        gl.drawArrays(gl.TRIANGLES, 0, cube.count);
+      }
+    }
+  });
+});
+</script>
+</body>
+</html>

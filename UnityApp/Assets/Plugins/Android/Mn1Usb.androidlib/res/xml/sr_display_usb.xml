@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ELF-MN1: the serial device the SR Display runtime opens. -->
+    <usb-device vendor-id="1356" product-id="4131" />
+</resources>

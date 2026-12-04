@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ELF-MN1 three.js サンプル</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; color: #e8eaed; font: 15px/1.6 system-ui, sans-serif; }
+  #view { display: block; width: 100%; height: 100%; }
+  .ui { position: fixed; left: 0; right: 0; bottom: 0; padding: 16px 20px 24px; background: linear-gradient(transparent, #000c 40%); }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 0 0 12px; font-size: 13px; color: #9aa0a6; }
+  button { font: bold 16px system-ui, sans-serif; padding: 14px 20px; border: 0; border-radius: 28px; background: #8ab4f8; color: #202124; width: 100%; }
+  button:disabled { background: #5f6368; color: #c4c7c5; }
+</style>
+<!-- three.js (MIT License) from jsDelivr, a fixed version -->
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div class="ui">
+  <h1>ELF-MN1 three.js サンプル</h1>
+  <p id="info">three.js の WebXR（renderer.xr）で作った小物です。立体表示では、実寸でパネルの上に浮かびます。</p>
+  <button id="enter" disabled>確認中…</button>
+</div>
+<script type="module">
+// A site made for the ELF-MN1 with three.js. Nothing here is special to the display except
+// window.MN1 (to know it is there and how far the panel leans): the stereo views come from the
+// standard WebXR API, which the MN1 Browser app provides.
+import * as THREE from 'three';
+
+const canvas = document.getElementById('view');
+const enter = document.getElementById('enter');
+const info = document.getElementById('info');
+
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local');
+
+// The world is real size: metres, origin at the panel's centre, y up, the viewer on +z.
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x202020, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(0.3, 1, 0.6);
+scene.add(sun);
+
+// Everything is placed in the panel's own frame: x across, y up the panel, z out of it.
+const panelFrame = new THREE.Group();
+scene.add(panelFrame);
+const W = 0.068, H = 0.136;   // ELF-MN1's panel, replaced by MN1.panel once known
+
+const outline = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1)),
+  new THREE.LineBasicMaterial({ color: 0xffffff }));
+const grid = new THREE.GridHelper(1, 8, 0x3c5a80, 0x26374f);
+grid.rotation.x = Math.PI / 2;
+panelFrame.add(outline, grid);
+function sizePanel(w, h) {
+  outline.scale.set(w, h, 1);
+  grid.scale.set(w, 1, h);
+}
+sizePanel(W, H);
+
+const knot = new THREE.Mesh(
+  new THREE.TorusKnotGeometry(0.011, 0.0038, 160, 24),
+  new THREE.MeshStandardMaterial({ color: 0x8ab4f8, metalness: 0.35, roughness: 0.3 }));
+knot.position.set(0, 0.012, 0.03);   // 3 cm in front of the panel
+panelFrame.add(knot);
+
+const shadow = new THREE.Mesh(
+  new THREE.CircleGeometry(0.016, 48),
+  new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45 }));
+shadow.position.set(0, 0.012, 0.0005);
+panelFrame.add(shadow);
+
+const colors = [0xf28b82, 0xfbbc04, 0xfdd663, 0x81c995, 0x78d9ec, 0xc58af9];
+const beads = colors.map((c, i) => {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(0.004, 32, 16),
+    new THREE.MeshStandardMaterial({ color: c, roughness: 0.4 }));
+  panelFrame.add(m);
+  return m;
+});
+
+// Two cubes behind the panel: the display shows depth both ways.
+for (const [x, y] of [[-0.018, -0.042], [0.018, -0.042]]) {
+  const cube = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.012),
+    new THREE.MeshStandardMaterial({ color: 0xe8eaed, roughness: 0.6 }));
+  cube.position.set(x, y, -0.02);
+  cube.userData.spin = x > 0 ? 1 : -1;
+  panelFrame.add(cube);
+}
+
+// three.js culls with one frustum made to hold both eyes' views (WebXRManager's
+// setProjectionFromUnion). The ELF-MN1's views look at the panel well off their axis (the eyes are
+// above it, looking down), and that estimate then leaves out things in front of the panel. Small
+// scenes simply skip culling; larger ones can test against each eye's own camera instead.
+scene.traverse(o => { o.frustumCulled = false; });
+
+function lean(tiltDeg) {
+  // the panel leans back by tilt: its up is (0, cos, -sin), its normal (0, sin, cos)
+  panelFrame.rotation.set(-tiltDeg * Math.PI / 180, 0, 0);
+}
+lean(25);
+
+// A preview outside the stereo display: a camera where a viewer sits.
+const camera = new THREE.PerspectiveCamera(40, 1, 0.005, 10);
+camera.position.set(0, 0.22, 0.33);
+camera.lookAt(0, -0.01, 0);
+
+function resize() {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * renderer.getPixelRatio()) || canvas.height !== Math.round(h * renderer.getPixelRatio())) {
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+}
+
+renderer.setAnimationLoop(t => {
+  if (!renderer.xr.isPresenting) resize();
+  const s = t / 1000;
+  knot.rotation.set(s * 0.6, s * 0.9, 0);
+  beads.forEach((b, i) => {
+    const a = s * 0.8 + i * Math.PI / 3;
+    b.position.set(Math.cos(a) * 0.026, 0.012 + Math.sin(a) * 0.026, 0.015 + Math.sin(a * 2) * 0.006);
+  });
+  panelFrame.children.forEach(o => { if (o.userData.spin) o.rotation.y = s * 0.7 * o.userData.spin; });
+  renderer.render(scene, camera);
+});
+
+// The ELF-MN1: MN1.panel gives the real size and lean once the display is connected.
+if (window.MN1 && navigator.xr) {
+  setInterval(() => {
+    const p = MN1.panel;
+    if (!p) return;
+    sizePanel(p.width, p.height);
+    lean(p.tilt);
+  }, 500);
+  navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+    enter.disabled = !ok;
+    enter.textContent = ok ? 'ELF-MN1 で立体表示' : '立体表示できません';
+  });
+} else {
+  enter.textContent = 'MN1 Browser アプリで開いてください';
+}
+
+// Why a session did not start, for the user.
+function whyNot(e) {
+  if (e.name === 'NotAllowedError') return '立体表示が許可されませんでした。';
+  if (window.MN1 && !MN1.panel) return 'ELF-MN1 が接続されていません。メニューの「ELF-MN1」から接続してください。';
+  return '立体表示を始められませんでした（' + e.message + '）';
+}
+
+enter.addEventListener('click', async () => {
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+    enter.disabled = true;
+    session.addEventListener('end', () => { enter.disabled = false; });
+    await renderer.xr.setSession(session);
+  } catch (e) {
+    info.textContent = whyNot(e);
+  }
+});
+</script>
+</body>
+</html>

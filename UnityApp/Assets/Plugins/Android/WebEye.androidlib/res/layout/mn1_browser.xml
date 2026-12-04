@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The browser's screen: a toolbar (home, address, ELF-MN1, menu) above the page. The page area
+     also holds the loading bar, the notice that replaces a page that must not be shown (TLS
+     errors, plain http, unreachable sites) and the QR reader. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/mn1_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/mn1_bar">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:id="@+id/mn1_toolbar"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:background="@color/mn1_bar"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp">
+
+            <ImageButton
+                android:id="@+id/mn1_home"
+                style="@style/Mn1IconButton"
+                android:contentDescription="ホーム"
+                android:src="@drawable/mn1_ic_home" />
+
+            <LinearLayout
+                android:id="@+id/mn1_pill"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="4dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/mn1_pill"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="12dp">
+
+                <ImageView
+                    android:id="@+id/mn1_security"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_marginEnd="8dp"
+                    android:contentDescription="接続の安全性"
+                    android:src="@drawable/mn1_ic_search"
+                    android:tint="@color/mn1_text_dim" />
+
+                <EditText
+                    android:id="@+id/mn1_address"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@null"
+                    android:hint="検索または URL を入力"
+                    android:imeOptions="actionGo|flagNoExtractUi"
+                    android:inputType="textUri"
+                    android:selectAllOnFocus="true"
+                    android:singleLine="true"
+                    android:textColor="@color/mn1_text"
+                    android:textColorHint="@color/mn1_text_dim"
+                    android:textCursorDrawable="@null"
+                    android:textSize="15sp" />
+
+                <ImageButton
+                    android:id="@+id/mn1_pill_action"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/mn1_round_button"
+                    android:contentDescription="QR コードを読む"
+                    android:padding="10dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/mn1_ic_qr"
+                    android:tint="@color/mn1_text" />
+            </LinearLayout>
+
+            <FrameLayout
+                android:layout_width="44dp"
+                android:layout_height="44dp">
+
+                <ImageButton
+                    android:id="@+id/mn1_display"
+                    style="@style/Mn1IconButton"
+                    android:contentDescription="ELF-MN1"
+                    android:src="@drawable/mn1_ic_display" />
+
+                <View
+                    android:id="@+id/mn1_display_dot"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
+                    android:layout_gravity="top|end"
+                    android:layout_marginTop="9dp"
+                    android:layout_marginEnd="7dp"
+                    android:background="@drawable/mn1_dot" />
+            </FrameLayout>
+
+            <ImageButton
+                android:id="@+id/mn1_menu"
+                style="@style/Mn1IconButton"
+                android:contentDescription="メニュー"
+                android:src="@drawable/mn1_ic_more" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:id="@+id/mn1_content"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <FrameLayout
+                android:id="@+id/mn1_web_holder"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <ProgressBar
+                android:id="@+id/mn1_progress"
+                style="@android:style/Widget.Material.ProgressBar.Horizontal"
+                android:layout_width="match_parent"
+                android:layout_height="3dp"
+                android:layout_gravity="top"
+                android:max="100"
+                android:progressDrawable="@drawable/mn1_progress"
+                android:visibility="gone" />
+
+            <!-- A notice in place of the page (filled in by BrowserUi.notice). -->
+            <ScrollView
+                android:id="@+id/mn1_notice"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@color/mn1_bar"
+                android:clickable="true"
+                android:fillViewport="true"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingStart="28dp"
+                    android:paddingTop="56dp"
+                    android:paddingEnd="28dp"
+                    android:paddingBottom="28dp">
+
+                    <ImageView
+                        android:id="@+id/mn1_notice_icon"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:src="@drawable/mn1_ic_warning" />
+
+                    <TextView
+                        android:id="@+id/mn1_notice_title"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="20dp"
+                        android:textColor="@color/mn1_text"
+                        android:textSize="22sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/mn1_notice_body"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:lineSpacingMultiplier="1.3"
+                        android:textColor="@color/mn1_text_dim"
+                        android:textSize="15sp" />
+
+                    <TextView
+                        android:id="@+id/mn1_notice_detail"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:fontFamily="monospace"
+                        android:textColor="@color/mn1_text_dim"
+                        android:textIsSelectable="true"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="28dp"
+                        android:gravity="end"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/mn1_notice_second"
+                            style="@style/Mn1TonalButton"
+                            android:layout_marginEnd="12dp" />
+
+                        <Button
+                            android:id="@+id/mn1_notice_first"
+                            style="@style/Mn1FilledButton" />
+                    </LinearLayout>
+                </LinearLayout>
+            </ScrollView>
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- The QR reader, over everything (filled in by QrScanner). -->
+    <FrameLayout
+        android:id="@+id/mn1_scanner"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FF000000"
+        android:clickable="true"
+        android:visibility="gone" />
+
+    <!-- A full-screen video from the page (WebChromeClient.onShowCustomView). -->
+    <FrameLayout
+        android:id="@+id/mn1_fullscreen"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FF000000"
+        android:visibility="gone" />
+</FrameLayout>

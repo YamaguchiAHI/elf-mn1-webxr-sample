@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The QR reader. Asked for only when the reader is opened; phones without a camera still
+         install the app (the reader then reads a picture instead). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <!-- usesCleartextTraffic: Android refuses plain http by default; this browser opens an http
+         page only after warning the user (BrowserUi.showHttpWarning). -->
+    <application android:usesCleartextTraffic="true">
+        <!-- Google Safe Browsing in the WebView (phishing and malware pages get a warning page). -->
+        <meta-data android:name="android.webkit.WebView.EnableSafeBrowsing" android:value="true" />
+        <!-- The WebView does not send usage statistics. -->
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
+
+        <!-- Receives a link shared from another app (共有 → MN1 Browser) and opens it here. -->
+        <activity
+            android:name="com.ahi.webeye.ShareActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:label="MN1 Browser で開く"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <!-- Picks a picture and reads the QR code in it (for phones without a camera). -->
+        <activity
+            android:name="com.ahi.webeye.QrPictureActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    </application>
+</manifest>

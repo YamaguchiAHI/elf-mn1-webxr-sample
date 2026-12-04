@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>このアプリについて</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="brand">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.6l8.2 4.7v9.4L12 21.4l-8.2-4.7V7.3zM3.8 7.3L12 12l8.2-4.7M12 12v9.4"/></svg>
+  <h1>MN1 Browser</h1>
+</div>
+<p class="note">Android 端末につないだ ELF-MN1 に、Web ページを映すブラウザのサンプルです。ELF-MN1 向けに作られたサイトは、WebXR で立体表示できます。</p>
+
+<h2>安全のために</h2>
+<div class="section">
+  <ul>
+    <li>暗号化された https で通信します。暗号化されない http のページは、開く前に確認します。</li>
+    <li>証明書に問題があるページは開きません。</li>
+    <li>Google セーフ ブラウジングで、フィッシング詐欺やマルウェアのサイトをブロックします。</li>
+    <li>ページには、カメラ・マイク・位置情報を使わせません。ほかのアプリを開くリンクは、開く前に確認します。</li>
+    <li>QR コードのアドレスは、開く前に表示して確認します。</li>
+    <li>立体表示では、目の位置がサイトに送られるため、サイトごとに許可を求めます。</li>
+    <li>閲覧データ（Cookie、キャッシュ、履歴、許可したサイト）は、メニューの「閲覧データを削除」で消せます。</li>
+  </ul>
+</div>
+
+<h2>使用しているソフトウェア</h2>
+<div class="section">
+  <p><b>Spatial Reality Display Plugin for Unity</b>（Sony Corporation）<br>BSD 3-Clause License。uHomography（hecomi、MIT License）を含みます。ELF-MN1 のランタイムには、ソニーの使用許諾契約が適用されます。</p>
+  <p><b>AndroidX（WebKit、CameraX ほか）</b>（The Android Open Source Project）<br>Apache License 2.0</p>
+  <p><b>ZXing</b>（ZXing authors）<br>Apache License 2.0</p>
+  <p><b>Material Icons</b>（Google）<br>Apache License 2.0</p>
+  <p><b>Unity</b>（Unity Technologies）<br>Unity の利用規約に従います。</p>
+  <p>three.js サンプルは、three.js（MIT License）を jsDelivr から読み込みます。</p>
+</div>
+
+<p class="note">ELF-MN1 はソニーの製品です。このアプリはソニーの公式アプリではなく、ソニーが動作を保証するものではありません。</p>
+<div class="footer"><a href="home.html">ホームに戻る</a></div>
+</body>
+</html>

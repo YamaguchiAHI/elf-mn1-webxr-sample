@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A dark theme in the manner of current mobile browsers. -->
+    <color name="mn1_bar">#FF202124</color>
+    <color name="mn1_surface">#FF303134</color>
+    <color name="mn1_sheet">#FF292A2D</color>
+    <color name="mn1_text">#FFE8EAED</color>
+    <color name="mn1_text_dim">#FF9AA0A6</color>
+    <color name="mn1_accent">#FF8AB4F8</color>
+    <color name="mn1_on_accent">#FF202124</color>
+    <color name="mn1_ok">#FF81C995</color>
+    <color name="mn1_danger">#FFF28B82</color>
+    <color name="mn1_warn">#FFFDD663</color>
+    <color name="mn1_divider">#FF3C4043</color>
+</resources>

@@ -1,0 +1,38 @@
+/* The MN1 Browser's own pages (home, about): the browser's dark look. */
+:root {
+  --bg: #202124; --surface: #303134; --card: #292a2d; --text: #e8eaed; --dim: #9aa0a6;
+  --accent: #8ab4f8; --line: #3c4043;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: 15px/1.6 system-ui, sans-serif; padding: 28px 20px 40px; max-width: 640px; margin: 0 auto; }
+a { color: var(--accent); text-decoration: none; }
+h1 { font-size: 26px; margin: 0; letter-spacing: .01em; }
+h2 { font-size: 13px; font-weight: 600; color: var(--dim); margin: 32px 4px 10px; letter-spacing: .04em; }
+.brand { display: flex; align-items: center; gap: 12px; margin: 8px 4px 24px; }
+.brand svg { width: 36px; height: 36px; color: var(--accent); }
+.search { display: flex; align-items: center; gap: 10px; background: var(--surface); border-radius: 24px; padding: 0 8px 0 18px; height: 48px; }
+.search input { flex: 1; background: none; border: 0; color: var(--text); font: inherit; outline: none; min-width: 0; }
+.search input::placeholder { color: var(--dim); }
+.icon-button { width: 40px; height: 40px; border: 0; border-radius: 50%; background: none; color: var(--text); display: grid; place-items: center; }
+.icon-button:active { background: #ffffff22; }
+.icon-button svg { width: 22px; height: 22px; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 4px; }
+.tile { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 2px; border-radius: 12px; color: var(--text); min-width: 0; }
+.tile:active { background: #ffffff14; }
+.tile .badge { width: 48px; height: 48px; border-radius: 50%; background: var(--surface); display: grid; place-items: center; font-weight: 700; font-size: 18px; }
+.tile .name { font-size: 12px; width: 100%; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty { color: var(--dim); font-size: 13px; margin: 0 4px; }
+.card { display: flex; gap: 14px; align-items: center; background: var(--card); border-radius: 16px; padding: 14px 16px; margin: 8px 0; color: var(--text); }
+.card:active { background: #34353a; }
+.card .glyph { flex: none; width: 44px; height: 44px; border-radius: 12px; background: #8ab4f81f; color: var(--accent); display: grid; place-items: center; }
+.card .glyph svg { width: 24px; height: 24px; }
+.card b { display: block; font-size: 15px; }
+.card span { display: block; font-size: 13px; color: var(--dim); line-height: 1.45; }
+.note { color: var(--dim); font-size: 13px; }
+.footer { margin-top: 36px; text-align: center; font-size: 13px; }
+.section { background: var(--card); border-radius: 16px; padding: 4px 18px; margin: 8px 0; }
+.section p, .section li { color: var(--dim); font-size: 14px; }
+.section ul { padding-left: 1.2em; }
+code { background: var(--surface); border-radius: 4px; padding: 0 4px; font-size: 13px; }
