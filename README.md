@@ -57,7 +57,8 @@ ELF-MN1 への表示には、ソニーが公開しているプラグインと、
 
 - ELF-MN1
 - Android 版：Android 9 以降で、ELF-MN1 を USB 接続できる端末。AYANEO Pocket DMG で動作を確認しています。
-- Windows 版と MN1 Relay：ELF-MN1 を接続でき、ソニーの Spatial Reality Display Settings をインストールした Windows 11 PC。MN1 Browser はページの表示に Microsoft Edge WebView2 ランタイムを使用します（MN1 Relay は自身のウィンドウの表示にのみ使用します）。MN1 Relay と組み合わせるブラウザは、Google Chrome で動作を確認しています。
+- Windows 版：ELF-MN1 を接続でき、ソニーの Spatial Reality Display Settings をインストールした Windows 11 PC。ページの表示には Microsoft Edge WebView2 ランタイムを使用します。
+- MN1 Relay：ELF-MN1 を接続でき、ソニーの Spatial Reality Display Settings をインストールした Windows 11 PC と、Chrome などのブラウザ。ブラウザは Google Chrome で動作を確認しています。MN1 Relay のウィンドウの表示には Microsoft Edge WebView2 ランタイムを使用します。
 - アプリをビルドする場合：Unity 6000.3 と Spatial Reality Display Plugin for Unity 3.0.0。プラグインはこのリポジトリに含まれていないため、ソニーの開発者サイトから入手してください。
 
 ## 最小のコード例
