@@ -188,7 +188,7 @@ Android 版と同じく、https の確認、http のページの警告、証明�
 
 MN1 Relay は Windows の PC で Chrome などの普通のブラウザを使うための中継アプリです。ブラウザは自分では ELF-MN1 に表示できないので、MN1 Relay がページから届く要求を受け、目の位置をページに送り、ブラウザのウィンドウの画像を取り込んで ELF-MN1 に表示します。MN1 Browser の Windows 版と同じ Unity のプロジェクトとプラグインから、スクリプトのシンボル `MN1_RELAY` を付けてビルドしたもので、ブラウザの部分を持たない点だけが異なります。
 
-ページの側では、サイトが自分で読み込んだ `mn1xr.js` が WebXR API を提供します。MN1 Browser で開いたときはアプリが先に読み込んだ `mn1xr.js` が使われ、サイトの `mn1xr.js` は何もしないので、同じサイトが MN1 Browser と MN1 Relay のどちらでも動きます。
+ページの側では、サイトが自分で読み込んだ `mn1xr.js` が WebXR API を提供します。MN1 Browser で開いたときはアプリが先に読み込んだ `mn1xr.js` が使われ、サイトの `mn1xr.js` は何もしないので、同じサイトが MN1 Browser と MN1 Relay のどちらでも動きます。普通のブラウザでは、`mn1xr.js` はブラウザ本来の WebXR を残し、MN1 Relay が起動していないときのセッションの要求と、`MN1.browserXR` を通した要求をブラウザ本来の WebXR に渡すので、同じページを VR ヘッドセットでも表示できます。
 
 ### MN1 Relay の構成
 

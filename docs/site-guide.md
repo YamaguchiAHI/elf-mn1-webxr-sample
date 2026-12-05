@@ -10,6 +10,7 @@ MN1 Browser で開いたページと、MN1 Relay を起動した Windows PC の 
 - [立体表示の許可](#立体表示の許可)
 - [描画される画像の大きさ](#描画される画像の大きさ)
 - [ほかのブラウザで開かれたとき](#ほかのブラウザで開かれたとき)
+- [VR ヘッドセットと共存させる](#vr-ヘッドセットと共存させる)
 - [サイトを公開する](#サイトを公開する)
 - [制限事項](#制限事項)
 
@@ -22,7 +23,7 @@ ELF-MN1 向けのサイトは通常の WebXR のページと同じ手順で立�
 ```
 
 ```js
-if (window.MN1 && navigator.xr && await navigator.xr.isSessionSupported('immersive-vr')) {
+if (window.MN1 && MN1.available && await navigator.xr.isSessionSupported('immersive-vr')) {
   button.disabled = false;
 }
 
@@ -95,6 +96,8 @@ MN1 Browser で開いたトップレベルのページと、`mn1xr.js` を読み
 | `MN1.via` | MN1 Browser で開いたときは `'app'`、普通のブラウザで MN1 Relay を使うときは `'relay'`。 |
 | `MN1.panel` | `{ width, height, tilt }`。パネルの幅と高さ（m）、傾き（度）。ELF-MN1 の接続前と、MN1 Relay が起動していないあいだは `null` です。 |
 | `MN1.inSession` | 立体表示中なら `true`。 |
+| `MN1.available` | ELF-MN1 に立体表示を要求できる状態なら `true`。MN1 Browser では常に `true` で、MN1 Relay の場合は MN1 Relay が起動しているあいだだけ `true` です。 |
+| `MN1.browserXR` | ブラウザ本来の `navigator.xr`。MN1 Browser と、WebXR のないブラウザでは `null` です（[VR ヘッドセットと共存させる](#vr-ヘッドセットと共存させる)）。 |
 | `MN1.setWorld(options)` | ワールドの表示倍率と位置を指定します（[ワールドの大きさを変える](#ワールドの大きさを変える)）。 |
 
 `MN1.panel` には ELF-MN1 の接続後に値が入るので、接続を待つときは一定の間隔で確認してください。
@@ -106,10 +109,10 @@ setInterval(() => {
 }, 500);
 ```
 
-`window.MN1` があっても、`MN1.via` が `'relay'` のときは MN1 Relay が起動していなければ立体表示できません。ページは読み込まれたときから MN1 Relay に接続を試み、つながらなければ数秒ごとに試し直すので、MN1 Relay があとから起動しても自動でつながります。つながったときと切れたときには `navigator.xr` の `devicechange` イベントが発生するので、`isSessionSupported()` をもう一度呼んでボタンの状態を更新してください。
+`window.MN1` があっても、`MN1.via` が `'relay'` のときは MN1 Relay が起動していなければ立体表示できず、`MN1.available` が `false` になります。ページは読み込まれたときから MN1 Relay に接続を試み、つながらなければ数秒ごとに試し直すので、MN1 Relay があとから起動しても自動でつながります。つながったときと切れたときには `navigator.xr` の `devicechange` イベントが発生するので、ボタンの状態を更新してください。
 
 ```js
-const check = () => navigator.xr.isSessionSupported('immersive-vr').then(ok => { button.disabled = !ok; });
+const check = () => { button.disabled = !MN1.available; };
 check();
 navigator.xr.addEventListener('devicechange', check);
 ```
@@ -123,7 +126,7 @@ MN1 Browser と `mn1xr.js` は WebXR Device API のうち、立体表示に必�
 | セッションの種類 | `immersive-vr` のみ |
 | 参照空間 | `viewer`、`local`、`local-floor`、`bounded-floor`、`unbounded`（すべて同じワールドを表します） |
 | レイヤー | `XRWebGLLayer`（WebGL 1 / WebGL 2） |
-| WebXR Layers API | なし（`XRWebGLBinding` と `XRProjectionLayer` は `undefined` です） |
+| WebXR Layers API | なし（MN1 Browser では `XRWebGLBinding` と `XRProjectionLayer` は `undefined` です。MN1 Relay の場合はブラウザ本来のものが残りますが、ELF-MN1 のセッションでは使えず、その `renderState` には `layers` がありません） |
 | 入力（コントローラー、ハンド） | なし（`inputSources` は空です） |
 | `requiredFeatures` | 上記の参照空間のみ。ほかの機能を必須にすると、セッションは開始されません。 |
 
@@ -186,10 +189,10 @@ try {
 | 状況 | 例外の `name` |
 |---|---|
 | ユーザーが立体表示を許可しなかった | `NotAllowedError` |
-| MN1 Relay が起動していない（`MN1.via` が `'relay'` のとき） | `InvalidStateError` |
+| MN1 Relay が起動していない（`MN1.via` が `'relay'` のとき） | 要求はブラウザ本来の WebXR に渡されるので、VR ヘッドセットがなければブラウザが返す例外（Chrome では `NotSupportedError`）。WebXR のないブラウザでは `InvalidStateError` |
 | ELF-MN1 が接続されていない（`MN1.panel` が `null`） | `InvalidStateError` |
 | すでに立体表示している | `InvalidStateError` |
-| `immersive-vr` 以外のモード、iframe の中のページ、対応していない必須機能、`mn1xr.js` を読み込んだ普通のブラウザで開いた https と http 以外のページ（`file:` など） | `NotSupportedError` |
+| `immersive-vr` 以外のモード、iframe の中のページ、対応していない必須機能 | `NotSupportedError` |
 
 サンプルでは例外の種類と `MN1.panel` を見て、ユーザーに理由を表示しています。
 
@@ -203,13 +206,31 @@ MN1 Relay はブラウザのウィンドウの画像を取り込むので、立�
 
 ## ほかのブラウザで開かれたとき
 
-`mn1xr.js` を読み込んだページを Windows PC の普通のブラウザで開くと、`window.MN1` が定義され、`MN1.via` が `'relay'` になります。MN1 Relay が起動していないときは `isSessionSupported()` が `false` を返すので、MN1 Relay を起動するよう案内してください。サンプルでは、ボタンの表示を「MN1 Relay を起動してください」に変えています。
+`mn1xr.js` を読み込んだページを Windows PC の普通のブラウザで開くと、`window.MN1` が定義され、`MN1.via` が `'relay'` になります。MN1 Relay が起動していないあいだは `MN1.available` が `false` なので、MN1 Relay を起動するよう案内してください。サンプルでは、ボタンの表示を「MN1 Relay を起動してください」に変えています。
 
-`window.MN1` がないとき（`mn1xr.js` を読み込んでいないページや iframe の中）は ELF-MN1 向けの表示を始めず、MN1 Browser か MN1 Relay で開くよう案内してください。
-
-`mn1xr.js` はブラウザ本来の `navigator.xr` を置き換えるため、`mn1xr.js` を読み込んだページは WebXR に対応した VR ヘッドセットでは立体表示できません。ELF-MN1 向けのワールド（実寸、パネルの中央が原点）はヘッドセットでは意味が異なるため、ELF-MN1 向けのページとヘッドセット向けのページは分けることをお勧めします。
+`window.MN1` がないとき（`mn1xr.js` を読み込んでいないページ、iframe の中、`file:` のページ）は ELF-MN1 向けの表示を始めず、MN1 Browser か MN1 Relay で開くよう案内してください。`mn1xr.js` はこれらのページでは何もせず、ブラウザ本来の WebXR をそのまま残します。
 
 ページは MN1 Relay に `ws://127.0.0.1:48761` で接続します。公開されている https のサイトから PC の中のアドレスに接続するため、ブラウザによっては、ローカル ネットワークへのアクセスを許可するか確認される場合があります。確認されたときは許可してください。
+
+## VR ヘッドセットと共存させる
+
+`mn1xr.js` を読み込んでも、ブラウザ本来の WebXR は使えます。`navigator.xr.requestSession('immersive-vr')` は、MN1 Relay が起動しているあいだは ELF-MN1 に、起動していないときはブラウザ本来の WebXR（PC に接続した VR ヘッドセットなど）に渡されます。ELF-MN1 とヘッドセットの両方に対応するときは、ボタンを分け、ヘッドセットには `MN1.browserXR` でセッションを要求してください。次のように書くと、MN1 Browser、MN1 Relay と組み合わせたブラウザ、`mn1xr.js` を読み込まないページのどれでも同じコードで動きます。
+
+```js
+// ヘッドセットに使う WebXR（mn1xr.js がなければ navigator.xr そのもの）
+const headsetXR = window.MN1 ? MN1.browserXR : navigator.xr;
+
+mn1Button.hidden = !window.MN1;
+mn1Button.disabled = !(window.MN1 && MN1.available);
+headsetButton.hidden = !(headsetXR && await headsetXR.isSessionSupported('immersive-vr'));
+
+mn1Button.onclick = () => start(navigator.xr, false);   // ELF-MN1
+headsetButton.onclick = () => start(headsetXR, true);   // VR ヘッドセット
+```
+
+`XRWebGLLayer` と WebGL の `makeXRCompatible()` は、ELF-MN1 のセッションとブラウザ本来のセッションを見分けて動くため、ページはどちらのセッションでも同じように描画できます。three.js の `renderer.xr` も ELF-MN1 では `XRWebGLLayer` を、ヘッドセットでは WebXR Layers API を自動で選びます。
+
+ELF-MN1 のワールドは実寸でパネルの中央が原点ですが、ヘッドセットの `local` 参照空間の原点はセッションを始めたときの頭の位置です。物がパネルの前後数 cm に収まる ELF-MN1 向けの場面は、ヘッドセットではそのままだと頭の位置に重なってしまうので、サンプルではヘッドセットのときだけ場面を 3 倍に拡大し、50 cm 前、25 cm 下に置いています。`MN1.panel` と `MN1.setWorld()` は ELF-MN1 のセッションだけに関係し、ヘッドセットのセッションには影響しません。
 
 ## サイトを公開する
 

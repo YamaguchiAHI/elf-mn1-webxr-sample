@@ -21,11 +21,17 @@
 // the window, and the page draws a known pattern in its canvas's top rows until MN1 Relay has
 // found the canvas in that window.
 //
+// In an ordinary browser the browser's own WebXR stays: navigator.xr.requestSession('immersive-vr')
+// goes to the ELF-MN1 while MN1 Relay is running and to the browser's own WebXR (a VR headset)
+// otherwise, and MN1.browserXR is the browser's own navigator.xr (null if it has none),
+// for a site that offers both. Pages in frames and file: pages are left as they are.
+//
 // What a site made for the ELF-MN1 can rely on:
 //  - window.MN1 is there (in the app, or with this script in an ordinary browser): MN1.version,
 //    MN1.via ('app' or 'relay'), MN1.panel ({ width, height, tilt } in metres and degrees, null
 //    until the display is connected; with MN1 Relay, also while MN1 Relay is not running),
-//    MN1.inSession; navigator.xr fires 'devicechange' when MN1 Relay comes or goes;
+//    MN1.inSession, MN1.available (MN1 Relay running), MN1.browserXR; navigator.xr fires
+//    'devicechange' when MN1 Relay comes or goes;
 //  - the standard WebXR API: navigator.xr.requestSession('immersive-vr'), XRWebGLLayer,
 //    reference spaces 'local', 'local-floor', 'viewer' (all the same world here);
 //  - the world is real size by default: origin at the panel's centre, 1 unit = 1 metre, y up,
@@ -40,6 +46,15 @@
   const top = window === window.top;
   // An ordinary browser: MN1 Relay on this PC, for the top page of a web site.
   const relayed = !native && top && /^https?:$/.test(location.protocol);
+  // Elsewhere (a frame or a file: page in an ordinary browser) the browser's own WebXR is left alone.
+  if (!native && !relayed) return;
+  const browserXR = relayed && navigator.xr ? navigator.xr : null;
+  // Which kind of session was asked for last ('mn1' or 'browser'), for makeXRCompatible.
+  let lastKind = null;
+  if (browserXR) {
+    const own = browserXR.requestSession.bind(browserXR);
+    browserXR.requestSession = (mode, init) => { lastKind = 'browser'; return own(mode, init); };
+  }
   const RELAY = 'ws://127.0.0.1:48761/';
   const LOCATE = 0x5AC3A5;   // the pattern drawn while MN1 Relay looks for the canvas
 
@@ -171,7 +186,11 @@
   // ---- spaces ----------------------------------------------------------------------------
   class Space extends EventTarget {
     constructor(type, offset) { super(); this._type = type; this._offset = offset || new RigidTransform(); this.onreset = null; }
-    getOffsetReferenceSpace(t) { return new Space(this._type, this._offset.then(t)); }
+    getOffsetReferenceSpace(t) {
+      // (t may be the browser's own XRRigidTransform)
+      if (!(t instanceof RigidTransform)) t = new RigidTransform(t.position, t.orientation);
+      return new Space(this._type, this._offset.then(t));
+    }
   }
 
   const settings = { unitsAcross: 0, centre: [0, 0, 0] };
@@ -428,13 +447,16 @@
     constructor() { super(); this.ondevicechange = null; }
     dispatchEvent(e) { const h = this['on' + e.type]; if (typeof h === 'function') h.call(this, e); return super.dispatchEvent(e); }
     isSessionSupported(mode) {
-      if (mode !== 'immersive-vr' || !top || !(native || relayed)) return Promise.resolve(false);
-      if (native) return Promise.resolve(true);
-      // With MN1 Relay: whether it is running (a refused connection can take Windows 2 s).
-      return Promise.race([firstTry || Promise.resolve(), new Promise(r => setTimeout(r, 1500))]).then(() => wsOpen);
+      if (native) return Promise.resolve(mode === 'immersive-vr' && top);
+      // With MN1 Relay: whether it is running (a refused connection can take Windows 2 s), and if
+      // it is not, what the browser's own WebXR says.
+      return Promise.race([firstTry || Promise.resolve(), new Promise(r => setTimeout(r, 1500))]).then(() =>
+        mode === 'immersive-vr' && wsOpen ? true : browserXR ? browserXR.isSessionSupported(mode) : false);
     }
     requestSession(mode, init) {
-      if (mode !== 'immersive-vr' || !top || !(native || relayed)) return Promise.reject(new DOMException('Only immersive-vr in the top page is supported', 'NotSupportedError'));
+      // In an ordinary browser, the browser's own WebXR unless MN1 Relay is running.
+      if (relayed && browserXR && !(mode === 'immersive-vr' && wsOpen)) return browserXR.requestSession(mode, init);
+      if (mode !== 'immersive-vr' || !top) return Promise.reject(new DOMException('Only immersive-vr in the top page is supported', 'NotSupportedError'));
       if (active || asking) return Promise.reject(new DOMException('A session is already running', 'InvalidStateError'));
       if (relayed && !wsOpen) return Promise.reject(new DOMException('MN1 Relay is not running', 'InvalidStateError'));
       if (!C) return Promise.reject(new DOMException('The ELF-MN1 is not connected', 'InvalidStateError'));
@@ -443,6 +465,7 @@
       const missing = (init.requiredFeatures || []).filter(f => !known.includes(f));
       if (missing.length) return Promise.reject(new DOMException('Not supported: ' + missing.join(', '), 'NotSupportedError'));
       const features = ['viewer', 'local'].concat(init.requiredFeatures || [], init.optionalFeatures || []).filter(f => known.includes(f));
+      lastKind = 'mn1';
       // The app asks the user (once per site, unless remembered) before the session starts.
       return new Promise((resolve, reject) => {
         asking = { resolve: () => { active = new Session(mode, Array.from(new Set(features))); resolve(active); }, reject };
@@ -452,24 +475,45 @@
   }
 
   const proto = [window.WebGLRenderingContext, window.WebGL2RenderingContext];
-  // (always ours too: a browser's own one may refuse when it has no XR device of its own)
-  for (const c of proto) if (c) Object.defineProperty(c.prototype, 'makeXRCompatible', { value: function () { return Promise.resolve(); }, configurable: true, writable: true });
-  const globals = { XRRigidTransform: RigidTransform, XRWebGLLayer: WebGLLayer, XRSession: Session, XRSpace: Space, XRReferenceSpace: Space, XRSystem: XRSystem };
-  // (always ours: a browser's own XRWebGLLayer would refuse this script's sessions)
-  for (const k in globals) Object.defineProperty(window, k, { value: globals[k], configurable: true, writable: true });
-  // No WebXR Layers here: libraries (three.js) then take the XRWebGLLayer path.
-  for (const k of ['XRWebGLBinding', 'XRProjectionLayer', 'XRMediaBinding']) Object.defineProperty(window, k, { value: undefined, configurable: true, writable: true });
+  // makeXRCompatible: ours for the ELF-MN1 (a browser's own one may refuse when it has no XR device
+  // of its own), the browser's own for its own sessions.
+  for (const c of proto) {
+    if (!c) continue;
+    const own = relayed ? c.prototype.makeXRCompatible : null;
+    Object.defineProperty(c.prototype, 'makeXRCompatible', {
+      value: function () { return own && (lastKind ? lastKind === 'browser' : !wsOpen) ? own.call(this) : Promise.resolve(); },
+      configurable: true, writable: true });
+  }
+  // XRWebGLLayer makes this script's layer for its own sessions and the browser's for the browser's.
+  const OwnLayer = relayed ? window.XRWebGLLayer : null;
+  function AnyLayer(session, gl, init) {
+    return OwnLayer && !(session instanceof Session) ? new OwnLayer(session, gl, init) : new WebGLLayer(session, gl, init);
+  }
+  AnyLayer.getNativeFramebufferScaleFactor = s => OwnLayer && !(s instanceof Session) ? OwnLayer.getNativeFramebufferScaleFactor(s) : 1;
+  const globals = { XRRigidTransform: RigidTransform, XRWebGLLayer: AnyLayer, XRSession: Session, XRSpace: Space, XRReferenceSpace: Space, XRSystem: XRSystem };
+  for (const k in globals) {
+    // (with MN1 Relay, the browser's own classes stay where it has them)
+    if (relayed && k !== 'XRWebGLLayer' && window[k]) continue;
+    Object.defineProperty(window, k, { value: globals[k], configurable: true, writable: true });
+  }
+  // No WebXR Layers for the ELF-MN1: libraries (three.js) take the XRWebGLLayer path for its
+  // sessions (their renderState has no layers). The browser's own stay for its own sessions.
+  if (!relayed) for (const k of ['XRWebGLBinding', 'XRProjectionLayer', 'XRMediaBinding']) Object.defineProperty(window, k, { value: undefined, configurable: true, writable: true });
   const xr = new XRSystem();
   Object.defineProperty(navigator, 'xr', { value: xr, configurable: true });
-  if ((native || relayed) && top) {
+  if (browserXR) browserXR.addEventListener('devicechange', changed);
+  if (top) {
     const MN1 = {
       version: 1,
       via: native ? 'app' : 'relay',
+      browserXR,
       get panel() {
         if (!C) return null;
         const across = sub(C.rb, C.lb), up = sub(C.lu, C.lb);
         return { width: len(across), height: len(up), tilt: Math.atan2(-up[2], up[1]) * 180 / Math.PI };
       },
+      // whether a session can go to the ELF-MN1 (with MN1 Relay: while it is running)
+      get available() { return !!native || wsOpen; },
       get inSession() { return !!active; },
       setWorld(o) {
         o = o || {};

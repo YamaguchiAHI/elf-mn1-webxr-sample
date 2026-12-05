@@ -20,7 +20,7 @@
 ## 特長
 
 - ELF-MN1 向けのサイトは標準の WebXR API（`navigator.xr.requestSession('immersive-vr')`）で立体表示し、three.js の `renderer.xr` もそのまま使えます。
-- Windows では MN1 Relay を起動しておけば、普段使っている Chrome などのブラウザで開いたサイトも立体表示できます。サイトの側はこのリポジトリの `mn1xr.js` を読み込むだけで MN1 Browser と MN1 Relay の両方に対応します。
+- Windows では MN1 Relay を起動しておけば、普段使っている Chrome などのブラウザで開いたサイトも立体表示できます。サイトの側はこのリポジトリの `mn1xr.js` を読み込むだけで MN1 Browser と MN1 Relay の両方に対応し、ブラウザ本来の WebXR も残るので、同じページを VR ヘッドセットでも表示できます。
 - ワールドは実寸で、原点はパネルの中央、1 単位が 1 m です。ページは見る人の目の位置に合わせた左右の画像を描画します。
 - 普通のブラウザとして公開されているサイトを開け、開いているページは ELF-MN1 に平面で映ります。
 - QR コードを読み取って、アドレスを入力せずにサイトを開けます。カメラがない端末では画像から読み取ります。
@@ -64,7 +64,7 @@ renderer.xr.setReferenceSpaceType('local');
 await renderer.xr.setSession(session);   // three.js の場合
 ```
 
-`window.MN1` があれば ELF-MN1 に立体表示できる環境で、`MN1.via` で MN1 Browser（`'app'`）か MN1 Relay（`'relay'`）かを、`MN1.panel` でパネルの大きさと傾きを取得できます。詳しくは[ELF-MN1 向けのサイトを作る](docs/site-guide.md)で説明しています。
+`window.MN1` があれば ELF-MN1 に立体表示できる環境で、`MN1.via` で MN1 Browser（`'app'`）か MN1 Relay（`'relay'`）かを、`MN1.panel` でパネルの大きさと傾きを取得でき、VR ヘッドセットにはブラウザ本来の WebXR である `MN1.browserXR` を使います。詳しくは[ELF-MN1 向けのサイトを作る](docs/site-guide.md)で説明しています。
 
 ## ライセンス
 

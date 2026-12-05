@@ -10,44 +10,58 @@
   h1 { font-size: 22px; margin: 0 0 8px; }
   button { font: bold 17px system-ui, sans-serif; padding: 14px 20px; border: 0; border-radius: 28px; background: #1a73e8; color: #fff; width: 100%; }
   button:disabled { background: #9aa0a6; }
+  button + button { margin-top: 10px; }
+  #headset { background: #5f6368; }
+  [hidden] { display: none; }
   .note { opacity: .7; font-size: 14px; }
   canvas { display: none; }
 </style>
-<!-- WebXR for the ELF-MN1 in ordinary browsers with MN1 Relay (MN1 Browser has its own copy) -->
+<!-- WebXR for the ELF-MN1 in ordinary browsers with MN1 Relay (MN1 Browser has its own copy).
+     The browser's own WebXR stays for VR headsets. -->
 <script src="../mn1xr.js"></script>
 </head>
 <body>
 <h1>ELF-MN1 WebGL サンプル</h1>
-<p>標準の WebXR API と WebGL2 だけで書いた、いちばん小さい例です。ELF-MN1 の上に、実寸の立方体（一辺 2 cm）がパネルから 2 cm 浮いて見えます。白い枠はパネルの縁です。</p>
-<p><button id="enter" disabled>確認中…</button></p>
+<p>標準の WebXR API と WebGL2 だけで書いた、いちばん小さい例です。ELF-MN1 の上に、実寸の立方体（一辺 2 cm）がパネルから 2 cm 浮いて見えます。白い枠はパネルの縁です。VR ヘッドセットでは、同じものが 3 倍の大きさで目の前に浮かびます。</p>
+<p><button id="enter" disabled>確認中…</button><button id="headset" hidden>VR ヘッドセットで表示</button></p>
 <p class="note" id="info"></p>
 <p class="note" id="msg"></p>
-<p class="note">MN1 Browser アプリで開くか、PC で MN1 Relay を起動してからブラウザで開いてください。立体表示を始めると、このサイトに目の位置を送ってよいか、アプリが確認します。</p>
+<p class="note">ELF-MN1 には、MN1 Browser アプリで開くか、PC で MN1 Relay を起動してからブラウザで開いて表示します。立体表示を始めると、このサイトに目の位置を送ってよいか、アプリが確認します。</p>
 <canvas id="c"></canvas>
 <script>
 // A site made for the ELF-MN1: the world is real size (metres), its origin the panel's centre,
-// y up, the viewer on +z; MN1.panel gives the panel's width, height and lean.
-const enter = document.getElementById('enter'), info = document.getElementById('info'), msg = document.getElementById('msg');
+// y up, the viewer on +z; MN1.panel gives the panel's width, height and lean. The same scene also
+// opens in a VR headset through the browser's own WebXR (with mn1xr.js, MN1.browserXR).
+const enter = document.getElementById('enter'), headset = document.getElementById('headset');
+const info = document.getElementById('info'), msg = document.getElementById('msg');
 const canvas = document.getElementById('c');
 const gl = canvas.getContext('webgl2', { antialias: true });
 
-function ready() {
-  if (!window.MN1 || !navigator.xr) { enter.textContent = 'MN1 Browser アプリで開いてください'; return; }
-  // (with MN1 Relay, again when it starts or stops)
-  const check = () => navigator.xr.isSessionSupported('immersive-vr').then(ok => {
-    if (MN1.inSession) return;
+const headsetXR = window.MN1 ? MN1.browserXR : navigator.xr;
+let presenting = false;
+
+// The buttons, again when MN1 Relay or a headset comes or goes.
+async function check() {
+  if (presenting) return;
+  if (window.MN1) {
+    const ok = MN1.available && await navigator.xr.isSessionSupported('immersive-vr');
     enter.disabled = !ok;
     enter.textContent = ok ? 'ELF-MN1 で立体表示' : MN1.via === 'relay' ? 'MN1 Relay を起動してください' : '立体表示できません';
-  });
-  check();
-  navigator.xr.addEventListener('devicechange', check);
+  } else {
+    enter.hidden = true;
+  }
+  headset.hidden = !(headsetXR && await headsetXR.isSessionSupported('immersive-vr').catch(() => false));
+  if (!window.MN1 && headset.hidden) msg.textContent = 'ELF-MN1 には MN1 Browser アプリか、MN1 Relay と mn1xr.js で表示します。VR ヘッドセットも見つかりませんでした。';
+}
+check();
+if (navigator.xr) navigator.xr.addEventListener('devicechange', check);
+if (window.MN1) {
   // the polyfill's session ends by its own button, the back key (Android), Esc (Windows), or leaving the page
   setInterval(() => {
     const p = MN1.panel;
     info.textContent = p ? `パネル ${(p.width * 100).toFixed(1)} × ${(p.height * 100).toFixed(1)} cm、傾き ${p.tilt.toFixed(0)}°` : 'ELF-MN1 の接続待ち';
   }, 500);
 }
-ready();
 
 // ---- drawing (plain WebGL2) ----
 const vs = `#version 300 es
@@ -91,6 +105,10 @@ function model(pos, size, a) {
   const c = Math.cos(a) * size, s = Math.sin(a) * size;
   return new Float32Array([c, 0, -s, 0, 0, size, 0, 0, s, 0, c, 0, pos[0], pos[1], pos[2], 1]);
 }
+// In a VR headset: the ELF-MN1's panel size, 3 times as big, half a metre before where the head was.
+const HEADSET_PANEL = { width: 0.068, height: 0.136, tilt: 25 };
+const HEADSET_PLACE = new Float32Array([3, 0, 0, 0, 0, 3, 0, 0, 0, 0, 3, 0, 0, -0.25, -0.5, 1]);
+const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 function m4(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; }
 
 // ---- the WebXR session ----
@@ -101,28 +119,29 @@ function whyNot(e) {
   if (window.MN1 && !MN1.panel) return 'ELF-MN1 が接続されていません。アプリの ELF-MN1 ボタンで接続を確かめてください。';
   return '立体表示を始められませんでした（' + e.message + '）';
 }
-enter.addEventListener('click', async () => {
+async function start(xr, onHeadset) {
   let session;
   try {
-    session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+    session = await xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
   } catch (e) {
-    msg.textContent = whyNot(e);
+    msg.textContent = onHeadset ? 'VR ヘッドセットで表示できませんでした（' + e.message + '）' : whyNot(e);
     return;
   }
   msg.textContent = '';
-  enter.disabled = true;
-  session.addEventListener('end', () => { enter.disabled = false; });
+  presenting = enter.disabled = headset.disabled = true;
+  session.addEventListener('end', () => { presenting = enter.disabled = headset.disabled = false; check(); });
   await gl.makeXRCompatible();
   const layer = new XRWebGLLayer(session, gl);
   session.updateRenderState({ baseLayer: layer, depthNear: 0.005, depthFar: 10 });
   const space = await session.requestReferenceSpace('local');
+  const W = onHeadset ? HEADSET_PLACE : IDENTITY;
   session.requestAnimationFrame(function frame(t, xrFrame) {
     session.requestAnimationFrame(frame);
     const pose = xrFrame.getViewerPose(space);
     gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    const p = MN1.panel;
+    const p = onHeadset ? HEADSET_PANEL : MN1.panel;
     if (!pose || !p) return;
     const tl = p.tilt * Math.PI / 180, normal = [0, Math.sin(tl), Math.cos(tl)], up = [0, Math.cos(tl), -Math.sin(tl)];
     gl.enable(gl.DEPTH_TEST);
@@ -130,7 +149,7 @@ enter.addEventListener('click', async () => {
     for (const view of pose.views) {
       const vp = layer.getViewport(view);
       gl.viewport(vp.x, vp.y, vp.width, vp.height);
-      gl.uniformMatrix4fv(U.VP, false, m4(view.projectionMatrix, view.transform.inverse.matrix));
+      gl.uniformMatrix4fv(U.VP, false, m4(m4(view.projectionMatrix, view.transform.inverse.matrix), W));
       gl.uniform1f(U.lit, 0);
       gl.uniformMatrix4fv(U.M, false, model([0, 0, 0], 1, 0));
       const pl = panelLines(p); gl.bindVertexArray(pl.vao); gl.drawArrays(gl.LINES, 0, pl.count);
@@ -146,7 +165,9 @@ enter.addEventListener('click', async () => {
       }
     }
   });
-});
+}
+enter.addEventListener('click', () => start(navigator.xr, false));
+headset.addEventListener('click', () => start(headsetXR, true));
 </script>
 </body>
 </html>

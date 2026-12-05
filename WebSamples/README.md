@@ -8,7 +8,7 @@ MN1 Browser や、Windows PC で MN1 Relay と組み合わせた Chrome など�
 | [`cube/`](cube/index.html) | ライブラリを使わず、WebXR API と WebGL2 だけで書いた最小の例です。一辺 2 cm の立方体がパネルから 2 cm 浮かび、パネルの縁と格子も表示されます。 |
 | [`mn1xr.js`](mn1xr.js) | 普通のブラウザで ELF-MN1 の WebXR を使うためのスクリプトで、どちらのサンプルも `../mn1xr.js` を読み込みます。アプリのビルドのたびに `UnityApp/Assets/StreamingAssets/mn1/mn1xr.js` からコピーされるので、このファイルは編集しないでください。 |
 
-どちらのサンプルも 1 つの HTML ファイルで完結していて、three.js は jsDelivr から読み込みます。
+どちらのサンプルも 1 つの HTML ファイルで完結していて、three.js は jsDelivr から読み込みます。ブラウザに VR ヘッドセットがつながっているときは「VR ヘッドセットで表示」のボタンも表示され、同じ場面を 3 倍の大きさで目の前に表示します。
 
 ## アプリでの開き方
 

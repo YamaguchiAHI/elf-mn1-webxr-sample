@@ -13,8 +13,12 @@
   p { margin: 0 0 12px; font-size: 13px; color: #9aa0a6; }
   button { font: bold 16px system-ui, sans-serif; padding: 14px 20px; border: 0; border-radius: 28px; background: #8ab4f8; color: #202124; width: 100%; }
   button:disabled { background: #5f6368; color: #c4c7c5; }
+  button + button { margin-top: 10px; }
+  #headset { background: #e8eaed; }
+  [hidden] { display: none; }
 </style>
-<!-- WebXR for the ELF-MN1 in ordinary browsers with MN1 Relay (MN1 Browser has its own copy) -->
+<!-- WebXR for the ELF-MN1 in ordinary browsers with MN1 Relay (MN1 Browser has its own copy).
+     The browser's own WebXR stays for VR headsets. -->
 <script src="../mn1xr.js"></script>
 <!-- three.js (MIT License) from jsDelivr, a fixed version -->
 <script type="importmap">
@@ -25,17 +29,20 @@
 <canvas id="view"></canvas>
 <div class="ui">
   <h1>ELF-MN1 three.js サンプル</h1>
-  <p id="info">three.js の WebXR（renderer.xr）で作った小物です。立体表示では、実寸でパネルの上に浮かびます。</p>
+  <p id="info">three.js の WebXR（renderer.xr）で作った小物です。ELF-MN1 では実寸でパネルの上に浮かび、VR ヘッドセットでは 3 倍の大きさで目の前に浮かびます。</p>
   <button id="enter" disabled>確認中…</button>
+  <button id="headset" hidden>VR ヘッドセットで表示</button>
 </div>
 <script type="module">
 // A site made for the ELF-MN1 with three.js. Nothing here is special to the display except
 // window.MN1 (to know it is there and how far the panel leans): the stereo views come from the
-// standard WebXR API, which the MN1 Browser app provides.
+// standard WebXR API, which the MN1 Browser app provides, or mn1xr.js with MN1 Relay. The same
+// scene also opens in a VR headset through the browser's own WebXR.
 import * as THREE from 'three';
 
 const canvas = document.getElementById('view');
 const enter = document.getElementById('enter');
+const headset = document.getElementById('headset');
 const info = document.getElementById('info');
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -51,9 +58,16 @@ const sun = new THREE.DirectionalLight(0xffffff, 2.2);
 sun.position.set(0.3, 1, 0.6);
 scene.add(sun);
 
-// Everything is placed in the panel's own frame: x across, y up the panel, z out of it.
+// Everything is placed in the panel's own frame: x across, y up the panel, z out of it. The frame
+// sits in a group that, in a VR headset, puts the scene before the viewer at 3 times the size.
+const place = new THREE.Group();
+scene.add(place);
 const panelFrame = new THREE.Group();
-scene.add(panelFrame);
+place.add(panelFrame);
+function forHeadset(on) {
+  place.position.set(0, on ? -0.25 : 0, on ? -0.5 : 0);   // in 'local' space: from where the head was
+  place.scale.setScalar(on ? 3 : 1);
+}
 const W = 0.068, H = 0.136;   // ELF-MN1's panel, replaced by MN1.panel once known
 
 const outline = new THREE.LineSegments(
@@ -128,7 +142,7 @@ function resize() {
   }
 }
 // In a session three.js gives this camera the eyes' place and projection; afterwards it is put back.
-renderer.xr.addEventListener('sessionend', placeCamera);
+renderer.xr.addEventListener('sessionend', () => { forHeadset(false); placeCamera(); });
 
 renderer.setAnimationLoop(t => {
   if (!renderer.xr.isPresenting) resize();
@@ -143,24 +157,33 @@ renderer.setAnimationLoop(t => {
 });
 
 // The ELF-MN1: MN1.panel gives the real size and lean once the display is connected.
-if (window.MN1 && navigator.xr) {
+if (window.MN1) {
   setInterval(() => {
     const p = MN1.panel;
     if (!p) return;
     sizePanel(p.width, p.height);
     lean(p.tilt);
   }, 500);
-  // (with MN1 Relay, again when it starts or stops)
-  const check = () => navigator.xr.isSessionSupported('immersive-vr').then(ok => {
-    if (MN1.inSession) return;
+} else {
+  enter.hidden = true;
+}
+
+// A VR headset: the browser's own WebXR (with mn1xr.js it is MN1.browserXR).
+const headsetXR = window.MN1 ? MN1.browserXR : navigator.xr;
+
+// The buttons, again when MN1 Relay or a headset comes or goes.
+async function check() {
+  if (renderer.xr.isPresenting) return;
+  if (window.MN1) {
+    const ok = MN1.available && await navigator.xr.isSessionSupported('immersive-vr');
     enter.disabled = !ok;
     enter.textContent = ok ? 'ELF-MN1 で立体表示' : MN1.via === 'relay' ? 'MN1 Relay を起動してください' : '立体表示できません';
-  });
-  check();
-  navigator.xr.addEventListener('devicechange', check);
-} else {
-  enter.textContent = 'MN1 Browser アプリで開いてください';
+  }
+  headset.hidden = !(headsetXR && await headsetXR.isSessionSupported('immersive-vr').catch(() => false));
+  if (!window.MN1 && headset.hidden) info.textContent = 'ELF-MN1 には MN1 Browser アプリか、MN1 Relay と mn1xr.js で表示します。VR ヘッドセットも見つかりませんでした。';
 }
+check();
+if (navigator.xr) navigator.xr.addEventListener('devicechange', check);
 
 // Why a session did not start, for the user.
 function whyNot(e) {
@@ -170,16 +193,20 @@ function whyNot(e) {
   return '立体表示を始められませんでした（' + e.message + '）';
 }
 
-enter.addEventListener('click', async () => {
+async function start(xr, onHeadset) {
   try {
-    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
-    enter.disabled = true;
-    session.addEventListener('end', () => { enter.disabled = false; });
+    const session = await xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+    enter.disabled = headset.disabled = true;
+    session.addEventListener('end', () => { enter.disabled = headset.disabled = false; check(); });
+    forHeadset(onHeadset);
     await renderer.xr.setSession(session);
   } catch (e) {
-    info.textContent = whyNot(e);
+    forHeadset(false);
+    info.textContent = onHeadset ? 'VR ヘッドセットで表示できませんでした（' + e.message + '）' : whyNot(e);
   }
-});
+}
+enter.addEventListener('click', () => start(navigator.xr, false));
+headset.addEventListener('click', () => start(headsetXR, true));
 </script>
 </body>
 </html>
