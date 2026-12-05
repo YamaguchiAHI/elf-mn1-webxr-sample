@@ -23,11 +23,11 @@
   <rect x="376" y="60" width="320" height="260" rx="12" fill="#e8f0fe"/>
   <text x="392" y="84" font-weight="700" fill="#1967d2">Unity（Spatial Reality Display Plugin）</text>
   <rect x="396" y="236" width="280" height="64" rx="10" fill="#ffffff" stroke="#aecbfa"/>
-  <text x="412" y="260" font-weight="700" fill="#202124">パネルに重ねた板</text>
+  <text x="412" y="260" font-weight="700" fill="#202124">パネルに重ねた平面</text>
   <text x="412" y="282" fill="#5f6368">左半分を左目、右半分を右目に描く</text>
   <rect x="396" y="100" width="280" height="96" rx="10" fill="#ffffff" stroke="#aecbfa"/>
   <text x="412" y="124" font-weight="700" fill="#202124">顔の追跡と表示</text>
-  <text x="412" y="146" fill="#5f6368">目の位置とパネルの角の位置を求める</text>
+  <text x="412" y="146" fill="#5f6368">目の位置とパネルの四隅の位置を求める</text>
   <text x="412" y="166" fill="#5f6368">左右の目の画像を ELF-MN1 に表示する</text>
   <line x1="326" y1="268" x2="392" y2="268" stroke="#5f6368" stroke-width="2" marker-end="url(#a)"/>
   <text x="330" y="258" fill="#5f6368" font-size="11">テクスチャ</text>
@@ -35,6 +35,6 @@
 
   <!-- eyes to the page -->
   <path d="M394 140 L328 140" fill="none" stroke="#1a73e8" stroke-width="2.5" marker-end="url(#b)"/>
-  <text x="28" y="350" fill="#1a73e8" font-size="12">青い矢印：立体表示中、毎フレーム、目の位置とパネルの角の位置をページに送る</text>
+  <text x="28" y="350" fill="#1a73e8" font-size="12">青い矢印：立体表示中、毎フレーム、目の位置とパネルの四隅の位置をページに送る</text>
   <text x="28" y="370" fill="#5f6368" font-size="12">ページが目の位置を受け取ってから表示されるまで、約 3 フレーム</text>
 </svg>

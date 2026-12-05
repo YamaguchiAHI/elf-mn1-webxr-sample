@@ -1,44 +1,44 @@
 # MN1 Browser（Unity プロジェクト）
 
-MN1 Browser の Unity プロジェクトです。同じプロジェクトから、Android 版と Windows 版の MN1 Browser と、Windows で普通のブラウザと組み合わせて使う中継アプリ MN1 Relay をビルドします。仕組みは [MN1 Browser の仕組み](../docs/app.md) で説明しています。
+MN1 Browser の Unity プロジェクトです。このプロジェクトから、Android 版と Windows 版の MN1 Browser、および Windows 用の中継アプリ MN1 Relay をビルドできます。仕組みは [MN1 Browser の仕組み](../docs/app.md) で解説しています。
 
 ## 必要なもの
 
-- Unity 6000.3（6000.3.27f1 で確認しています）。Android 版をビルドする場合は、Android Build Support も必要です。
-- Spatial Reality Display Plugin for Unity 3.0.0。このリポジトリには含まれていないため、ソニーの[開発者サイト](https://xyn.sony.net/ja/developer/spatial-reality-display-mini)から入手します。
-- Android 版を動かす場合：Android 9 以降で、USB で ELF-MN1 に接続できる端末
-- Windows 版と MN1 Relay を動かす場合：ELF-MN1 を接続でき、ソニーの Spatial Reality Display Settings をインストールした Windows 11 の PC
-- Windows 版と MN1 Relay が使うプラグイン `WebEyeWin.dll` を作り直す場合：Visual Studio の「C++ によるデスクトップ開発」。ビルド済みの DLL はリポジトリに入っています。
+- Unity 6000.3（6000.3.27f1 で動作を確認しています）。Android 版をビルドする場合は Android Build Support も必要です。
+- Spatial Reality Display Plugin for Unity 3.0.0。このリポジトリには含まれていないため、ソニーの[開発者サイト](https://xyn.sony.net/ja/developer/spatial-reality-display-mini)から入手してください。
+- Android 版の実行：Android 9 以降で、ELF-MN1 を USB 接続できる端末
+- Windows 版と MN1 Relay の実行：ELF-MN1 を接続でき、ソニーの Spatial Reality Display Settings をインストールした Windows 11 PC
+- ネイティブプラグイン `WebEyeWin.dll` を再ビルドする場合：Visual Studio の「C++ によるデスクトップ開発」ワークロード。ビルド済みの DLL はリポジトリに含まれています。
 
 ## プロジェクトを開く
 
 1. ソニーの開発者サイトから、Spatial Reality Display Plugin for Unity 3.0.0 の unitypackage を入手します。プラグインと ELF-MN1 のランタイムの利用条件も、開発者サイトで確認してください。
-2. このフォルダを Unity Hub で開きます。プラグインがないため最初はコンパイルエラーになります。セーフモードで開くか確認されたら「Ignore」を選びます。
-3. 「Assets > Import Package > Custom Package...」で unitypackage をインポートします。プラグインは `Assets/SRDisplayUnityPlugin` に入ります。
-4. Android 版をビルドする場合は、「File > Build Profiles」で Android に切り替えます。
+2. このフォルダを Unity Hub で開きます。最初はプラグインがないためコンパイルエラーになります。セーフモードで開くかを確認されたら「Ignore」を選びます。
+3. 「Assets > Import Package > Custom Package...」から unitypackage をインポートします。プラグインは `Assets/SRDisplayUnityPlugin` に配置されます。
+4. Android 版をビルドする場合は、「File > Build Profiles」でプラットフォームを Android に切り替えます。
 
 ## Android 版をビルドする
 
-メニューの「MN1 Browser > Build Android」で `Build/MN1Browser.apk` を作成します。シーン `Assets/Scenes/Main.unity` がない場合は、先に「MN1 Browser > Make scene」で作成します。
+メニューの「MN1 Browser > Build Android」を選ぶと、`Build/MN1Browser.apk` が作成されます。シーン `Assets/Scenes/Main.unity` がない場合は、先に「MN1 Browser > Make scene」でシーンを作成してください。
 
-ビルドの前に、`../WebSamples` のサンプルが `Assets/StreamingAssets/samples` にコピーされ、アプリに同梱されます。このフォルダはビルドのたびに作り直されるため、編集しないでください。
+ビルド前に、`../WebSamples` のサンプルが `Assets/StreamingAssets/samples` にコピーされ、アプリに同梱されます。このフォルダはビルドのたびに作り直されるため、直接編集しないでください。
 
-コマンドラインからビルドする場合は、次のコマンドを使います。
+コマンドラインからビルドする場合は、次のコマンドを実行します。
 
 ```
 Unity.exe -batchmode -quit -projectPath . -buildTarget Android -executeMethod WebEyeBuild.BuildAndroid -logFile build.log
 ```
 
-環境変数 `MN1_DEV_BUILD=1` を指定してコマンドラインからビルドすると、開発ビルドになります。開発ビルドでは PC の Chrome の `chrome://inspect` からページをデバッグできます。
+環境変数 `MN1_DEV_BUILD=1` を設定してコマンドラインからビルドすると、開発ビルドになります。開発ビルドでは、PC の Chrome の `chrome://inspect` からページをデバッグできます。
 
-## Android 端末で動かす
+## Android 端末で実行する
 
-1. ELF-MN1 を Android 端末に USB で接続します。AYANEO Pocket DMG では電源を切った状態で接続してから電源を入れます。
+1. ELF-MN1 を Android 端末に USB で接続します。AYANEO Pocket DMG の場合は、電源を切った状態で接続してから電源を入れてください。
 2. APK をインストールします。
-3. ELF-MN1 を接続したときに、ELF-MN1 を MN1 Browser で開くか確認されたら許可します。この許可がないと、アプリは ELF-MN1 に接続できません。
-4. アプリを起動します。ELF-MN1 に接続されていない場合は、メニューの「ELF-MN1」から接続し直します。
+3. ELF-MN1 を接続したときに「MN1 Browser で開くか」を確認されたら、許可します。許可しないと、アプリから ELF-MN1 に接続できません。
+4. アプリを起動します。ELF-MN1 に接続されていない場合は、メニューの「ELF-MN1」から再接続します。
 
-開発用に、adb で端末を操作する Windows PowerShell のスクリプト `Tools/Device.ps1` を用意しています。
+開発用に、adb で端末を操作する PowerShell スクリプト `Tools/Device.ps1` を用意しています。
 
 ```
 .\Tools\Device.ps1 connect <IP アドレス:ポート>   # ワイヤレス デバッグで接続する
@@ -49,61 +49,61 @@ Unity.exe -batchmode -quit -projectPath . -buildTarget Android -executeMethod We
 .\Tools\Device.ps1 stop                          # アプリを終了する
 ```
 
-環境変数 `MN1_BRIGHTNESS` に数値を指定して `start` を実行すると、接続後に ELF-MN1 のバックライトの明るさをその値に設定します。開発中に ELF-MN1 の画面の負担を減らしたいときに使います。
+環境変数 `MN1_BRIGHTNESS` に数値を設定して `start` を実行すると、接続後に ELF-MN1 のバックライトの明るさがその値に設定されます。開発中に ELF-MN1 の画面への負担を減らしたいときに使います。
 
 ## Windows 版をビルドする
 
-メニューの「MN1 Browser > Build Windows」で `Build/Windows/MN1Browser.exe` を作成します。サイトのサンプルは Android 版と同じようにアプリに同梱されます。
+メニューの「MN1 Browser > Build Windows」を選ぶと、`Build/Windows/MN1Browser.exe` が作成されます。サンプルは Android 版と同様にアプリに同梱されます。
 
-コマンドラインからビルドする場合は、次のコマンドを使います。
+コマンドラインからビルドする場合は、次のコマンドを実行します。
 
 ```
 Unity.exe -batchmode -quit -projectPath . -buildTarget Win64 -executeMethod WebEyeBuild.BuildWindows -logFile build.log
 ```
 
-ブラウザの部分は C++ のネイティブプラグイン `Assets/Plugins/x86_64/WebEyeWin.dll` で、ソースは `Native/WebEyeWin/` にあります。ソースを変更したときは、Unity エディターを閉じてから次のスクリプトで DLL を作り直します。スクリプトは最初の実行時に WebView2 SDK（NuGet パッケージ Microsoft.Web.WebView2）を nuget.org から `Native/WebEyeWin/packages/` にダウンロードします。
+ブラウザ部分は C++ のネイティブプラグイン `Assets/Plugins/x86_64/WebEyeWin.dll` で実装しており、ソースコードは `Native/WebEyeWin/` にあります。ソースコードを変更した場合は、Unity エディターを閉じてから次のスクリプトで DLL を再ビルドします。初回実行時には、WebView2 SDK（NuGet パッケージ Microsoft.Web.WebView2）が nuget.org から `Native/WebEyeWin/packages/` にダウンロードされます。
 
 ```
 powershell -ExecutionPolicy Bypass -File Native\WebEyeWin\build.ps1
 ```
 
-## Windows で動かす
+## Windows で実行する
 
-ELF-MN1 を PC に接続してから `MN1Browser.exe` を起動します。ソニーのプラグインが Unity の画面を ELF-MN1 に表示し、PC のメインの画面にはブラウザのウィンドウが開きます。ブラウザのウィンドウを閉じると、アプリは終了します。
+ELF-MN1 を PC に接続してから `MN1Browser.exe` を起動します。ELF-MN1 にはソニーのプラグインが Unity の画面を表示し、PC のメインディスプレイにはブラウザのウィンドウが開きます。ブラウザのウィンドウを閉じると、アプリも終了します。
 
-起動するときに、次のオプションを指定できます。
+起動時には、次のオプションを指定できます。
 
 | オプション | 内容 |
 |---|---|
 | `-url <アドレス>` | 最初に開くページ（https または http のアドレス） |
-| `-mn1-brightness <数値>` | 接続後に ELF-MN1 のバックライトの明るさをその値に設定します（開発用）。 |
-| `-webeye-shots <フォルダ>` | 左右の目の画像（`left.png`、`right.png`）と、取り込んだブラウザの画像（`picture.png`）を、2 秒ごとにフォルダに保存します（開発用）。 |
+| `-mn1-brightness <数値>` | 接続後、ELF-MN1 のバックライトの明るさをこの値に設定します（開発用）。 |
+| `-webeye-shots <フォルダ>` | 左右の目の画像（`left.png`、`right.png`）と、キャプチャしたブラウザの画像（`picture.png`）を、2 秒ごとに指定したフォルダに保存します（開発用）。 |
 
-開発ビルドではブラウザのウィンドウで DevTools を使えます。環境変数 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` に `--remote-debugging-port=9222` を指定して起動すると、Chrome DevTools Protocol でページを操作できるため、テストの自動化に使えます。
+開発ビルドでは、ブラウザのウィンドウで DevTools を使えます。また、環境変数 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` に `--remote-debugging-port=9222` を設定して起動すると、Chrome DevTools Protocol でページを操作できるため、テストの自動化に利用できます。
 
 ## MN1 Relay をビルドする
 
-メニューの「MN1 Browser > Build Windows (MN1 Relay)」で `Build/WindowsRelay/MN1Relay.exe` を作成します。MN1 Relay は MN1 Browser と同じシーンとプラグインを使い、スクリプトのシンボル `MN1_RELAY` を付けてビルドすると中継アプリとして動きます。製品名とアプリの ID は、ビルドのあいだだけ MN1 Relay のものに切り替わり、ビルドが終わると MN1 Browser のものに戻ります。
+メニューの「MN1 Browser > Build Windows (MN1 Relay)」を選ぶと、`Build/WindowsRelay/MN1Relay.exe` が作成されます。MN1 Relay は、MN1 Browser と同じシーンとプラグインに、スクリプトシンボル `MN1_RELAY` を付けてビルドしたものです。ビルド中だけ製品名とアプリ ID が MN1 Relay 用に切り替わり、ビルドが終わると MN1 Browser 用に戻ります。
 
-コマンドラインからビルドする場合は、次のコマンドを使います。
+コマンドラインからビルドする場合は、次のコマンドを実行します。
 
 ```
 Unity.exe -batchmode -quit -projectPath . -buildTarget Win64 -executeMethod WebEyeBuild.BuildWindowsRelay -logFile build.log
 ```
 
-開発中は `MN1Browser.exe` やエディターで再生したアプリに `-relay` を付けて起動しても、MN1 Relay として動きます。
+開発中は、`MN1Browser.exe` やエディターで再生したアプリを `-relay` オプション付きで起動しても、MN1 Relay として動作します。
 
-ビルドのたびに、アプリの `Assets/StreamingAssets/mn1/mn1xr.js` が `../WebSamples/mn1xr.js` にコピーされます。サイトのサンプルはこのコピーを読み込むため、`mn1xr.js` を変更するときはアプリの側のファイルを変更してください。
+ビルドのたびに、アプリの `Assets/StreamingAssets/mn1/mn1xr.js` が `../WebSamples/mn1xr.js` にコピーされます。サンプルはこのコピーを読み込むため、`mn1xr.js` を変更する場合はアプリ側のファイルを編集してください。
 
-## MN1 Relay で動かす
+## MN1 Relay を実行する
 
-ELF-MN1 を PC に接続してから `MN1Relay.exe` を起動すると、PC のメインの画面の右側に MN1 Relay のウィンドウが開きます。ウィンドウには、ELF-MN1 の接続の状態、つながっているページ、立体表示しているサイトが表示されます。立体表示していないあいだは、ELF-MN1 には何も表示されません。
+ELF-MN1 を PC に接続してから `MN1Relay.exe` を起動すると、メインディスプレイの右側に MN1 Relay のウィンドウが開きます。このウィンドウには、ELF-MN1 の接続状態、接続中のページ、立体表示中のサイトが表示されます。立体表示していない間、ELF-MN1 には何も表示されません。
 
-ELF-MN1 向けのサイトを Chrome などのブラウザで開き、ページの立体表示のボタンを押すと、MN1 Relay のウィンドウが前に出て、そのサイトに目の位置を送ってよいかを確認します。許可すると、ブラウザのウィンドウの中のキャンバスが ELF-MN1 に表示されます。立体表示のあいだはブラウザのウィンドウを最小化したり、ほかのウィンドウで覆ったりしないでください。
+Chrome などのブラウザで ELF-MN1 向けのサイトを開き、ページの立体表示ボタンを押すと、MN1 Relay のウィンドウが前面に表示され、そのサイトに目の位置を送ってよいかを確認されます。許可すると、ブラウザのウィンドウ内のキャンバスが ELF-MN1 に表示されます。立体表示中は、ブラウザのウィンドウを最小化したり、ほかのウィンドウで隠したりしないでください。
 
-MN1 Relay は `127.0.0.1:48761` で接続を待ちます。ほかのアプリがこのポートを使っていると、起動時にエラーが表示されます。起動オプションは Windows 版と同じですが、`-url` は使いません。
+MN1 Relay は `127.0.0.1:48761` で接続を待ち受けます。ほかのアプリがこのポートを使用している場合は、起動時にエラーが表示されます。起動オプションは Windows 版と同じですが、`-url` は使用しません。
 
-## 動作を確認した環境
+## 動作確認環境
 
 ### Android 版
 
@@ -117,19 +117,19 @@ MN1 Relay は `127.0.0.1:48761` で接続を待ちます。ほかのアプリが
 
 | 項目 | 測定値 |
 |---|---|
-| Unity の描画 | 毎秒 60 フレーム |
-| 立体表示（キャンバス 898 × 898 ピクセル） | 毎秒 51〜58 フレーム、遅延 約 3 フレーム |
-| 立体表示していないページ | 毎秒 30 フレーム（幅 720 ピクセルで取り込み） |
+| Unity の描画 | 60 fps |
+| 立体表示（キャンバス 898 × 898 ピクセル） | 51〜58 fps、遅延 約 3 フレーム |
+| 立体表示していないページ | 30 fps（幅 720 ピクセルでキャプチャ） |
 
-AYANEO Pocket DMG にはカメラがないため、QR コードは画像から読み取ります。カメラがある端末では、カメラで読み取ります。
+AYANEO Pocket DMG にはカメラがないため、QR コードは画像から読み取ります。カメラのある端末では、カメラで読み取れます。
 
-長時間動かすと、端末が熱くなります。
+長時間使用すると、端末が熱くなります。
 
 ### Windows 版と MN1 Relay
 
 | 項目 | 内容 |
 |---|---|
-| PC | Windows 11、GPU は AMD Radeon RX 6800S と内蔵 GPU（画面の表示は内蔵 GPU）、表示倍率 200% |
+| PC | Windows 11、GPU は AMD Radeon RX 6800S と内蔵 GPU（画面出力は内蔵 GPU）、表示スケール 200% |
 | Spatial Reality Display Settings | 3.0.0 |
 | Unity | 6000.3.27f1 |
 | Spatial Reality Display Plugin for Unity | 3.0.0 |
@@ -139,17 +139,17 @@ AYANEO Pocket DMG にはカメラがないため、QR コードは画像から�
 
 | 項目 | MN1 Browser（Windows 版） | MN1 Relay と Chrome |
 |---|---|---|
-| Unity の描画 | 毎秒 約 60 フレーム | 毎秒 50〜60 フレーム |
-| キャンバスの大きさ | 894 × 894 ピクセル | 1014 × 1014 ピクセル（Chrome のウィンドウの大きさで変わる） |
-| 取り込んだ画像 | 毎秒 35〜43 枚 | 毎秒 30〜40 枚 |
+| Unity の描画 | 約 60 fps | 50〜60 fps |
+| キャンバスの大きさ | 894 × 894 ピクセル | 1014 × 1014 ピクセル（Chrome のウィンドウサイズによって変わる） |
+| キャプチャした画像 | 毎秒 35〜43 枚 | 毎秒 30〜40 枚 |
 | 遅延 | 約 5 フレーム | 5〜7 フレーム |
 
-ページ自体はブラウザの中で毎秒 60 フレームで描画されていますが、取り込みで届く画像は毎秒 30〜40 枚でした。この PC には GPU が 2 つあり、ブラウザと Unity が描画に使う GPU と、画面を表示する GPU が異なります。その間のコピーが影響していると考えられます。
+ページ自体はブラウザ内で 60 fps で描画されていますが、キャプチャで届く画像は毎秒 30〜40 枚でした。この PC には GPU が 2 つあり、ブラウザと Unity の描画に使われる GPU と、画面出力に使われる GPU が異なります。GPU 間のコピーが影響していると考えられます。
 
 ## 開発時の注意
 
 - Unity 6 の Android アプリは `enableOnBackInvokedCallback="true"` で作成されます。Android 13 以降では戻る操作がキーイベントとして届かないため、`OnBackInvokedCallback` で受け取っています。
-- Unity のアクティビティはハードウェアアクセラレーションが無効です。そのため WebView は、その上に重ねた、ハードウェアアクセラレーションが有効な全画面のダイアログに置いています。
-- Windows では、Unity の `targetFrameRate` による 60 フレームの上限が安定しません。そのため `FramePacing.cs` が 1/60 秒ごとの締め切りに合わせてフレームを待ちます。
-- Windows 版と MN1 Relay は、ブラウザのウィンドウの画像を Windows.Graphics.Capture で取り込みます。PC の画面がロックされているあいだは、Windows がウィンドウの画像をほとんど更新しないため、ELF-MN1 の画像もほとんど更新されません。
-- `-webeye-shots` を付けると、2 秒ごとに画像を PNG で保存するため、そのたびに Unity の描画が止まり、毎秒のフレーム数が下がります。速さを測るときは付けないでください。
+- Unity のアクティビティではハードウェアアクセラレーションが無効になっています。そのため WebView は、その上に重ねたハードウェアアクセラレーション有効の全画面ダイアログに配置しています。
+- Windows では、Unity の `targetFrameRate` による 60 fps の制限が安定しません。そのため、`FramePacing.cs` で 1/60 秒ごとのタイミングに合わせてフレームを待機しています。
+- Windows 版と MN1 Relay は、ブラウザのウィンドウを Windows.Graphics.Capture でキャプチャしています。PC の画面がロックされている間は、Windows がウィンドウの画像をほとんど更新しないため、ELF-MN1 の表示もほとんど更新されません。
+- `-webeye-shots` を指定すると、2 秒ごとに PNG を保存するたびに Unity の描画が止まり、フレームレートが下がります。パフォーマンスを測定するときは指定しないでください。
