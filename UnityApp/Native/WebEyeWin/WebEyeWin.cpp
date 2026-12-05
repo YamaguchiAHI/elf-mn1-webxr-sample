@@ -12,17 +12,10 @@
 //  - The decisions a browser makes for safety (http, certificates, downloads, permissions, other
 //    apps) are taken here or by the bar page, which only ever loads the app's own pages.
 //
-// MN1 Relay (WebEye_StartRelay) is the same plugin without a browser of its own: pages in an
-// ordinary browser that include mn1xr.js talk to it over a WebSocket on this PC's own address
-// (127.0.0.1:48761), its window (web/win/relay.html) shows the state and asks the user before a
-// site gets the eyes, and in a session the browser's window that shows the page is captured.
-//
 // Unity talks to it through the WebEye_* functions below (WebEyeHost.cs).
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include <winsock2.h>
-#include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <shlwapi.h>
@@ -38,7 +31,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <set>
 #include <string>
 #include <thread>
@@ -68,7 +60,6 @@
 #pragma comment(lib, "windowsapp.lib")
 #pragma comment(lib, "WebView2LoaderStatic.lib")
 #pragma comment(lib, "advapi32.lib")
-#pragma comment(lib, "ws2_32.lib")
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -260,8 +251,6 @@ static Slot s_slots[3];
 static std::mutex s_slotLock;                  // slot metadata and s_newest
 static int s_newest = -1, s_lastWritten = -1;
 static ID3D11Texture2D* s_markStage;           // capture device: the canvas's top-left corner
-static ID3D11Texture2D* s_locStage;            // capture device: a whole frame, to search (MN1 Relay)
-static UINT s_locStageW, s_locStageH;
 static std::atomic<int> s_arrived{0}, s_copied{0};   // frames the capture gave, pictures handed on
 
 // Unity's texture: written on the render thread.
@@ -274,38 +263,9 @@ static int s_renderEvents;      // render events so far (Unity sends one a frame
 static std::mutex s_markLock;
 static int s_seq, s_seqEvent;   // the newest mark read, and the render event that copied its picture
 
-// MN1 Relay.
-struct Client
-{
-    int id = 0;
-    SOCKET s = INVALID_SOCKET;
-    std::wstring origin;
-    std::mutex sendLock;
-};
-static const int kRelayPort = 48761;
-static const int kLocate = 0x5AC3A5;            // mn1xr.js's pattern while the canvas is looked for
-static const UINT_PTR kFindTimer = 1, kLocateTimer = 2;
-static bool s_relay;                            // relay mode: no browser of our own
-static std::mutex s_clientsLock;
-static std::vector<std::shared_ptr<Client>> s_clients;
-static std::string s_lastPanel;                 // the newest panel message, for pages that connect later
-static SOCKET s_listen = INVALID_SOCKET;
-static std::thread s_acceptThread;
-static std::atomic<int> s_nextClient{0};
-static int s_sessionClient;                     // the page that asked for or has the session
-static std::atomic<int> s_poseClient{0};        // the page allowed to get the eyes
-static std::wstring s_word;                     // in the page's window title until the window is found
-static HWND s_target;                           // the browser's window that shows the page
-static int s_findTries;
-static std::atomic<bool> s_locating{false};     // looking for the canvas in the captured window
-static int s_locW, s_locH;                      // the canvas's size, as the page gave it
-static std::atomic<bool> s_locRestart{false};
-
 static void StartCapture(HWND target);
 static void StopCapture();
 static void OnCaptured(ID3D11Texture2D* src);
-static void SendJson(int id, const std::string& json);
-static void RelayList();
 
 // ---- running things on the browser's thread ---------------------------------------------------
 
@@ -337,8 +297,7 @@ static void ToPage(const std::wstring& text)
 // To the page that asked for or has the session: granted, denied, stop.
 static void ToSession(const std::wstring& t)
 {
-    if (!s_relay) { ToPage(L"n:" + t); return; }
-    if (s_sessionClient) SendJson(s_sessionClient, "{\"t\":\"" + Narrow(t) + "\"}");
+    ToPage(L"n:" + t);
 }
 
 // ---- layout ------------------------------------------------------------------------------------
@@ -357,7 +316,7 @@ static RECT PageRect()
 // Where the page's picture is in the captured frame (the frame is the window's visible bounds).
 static void UpdateCrop()
 {
-    if (!s_hwnd || s_relay) return;   // (MN1 Relay finds the canvas in the captured picture)
+    if (!s_hwnd) return;
     RECT page = PageRect();
     RECT bounds{};
     if (FAILED(DwmGetWindowAttribute(s_hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof bounds))) GetWindowRect(s_hwnd, &bounds);
@@ -387,13 +346,6 @@ static void UpdateCrop()
 
 static void Layout()
 {
-    if (s_relay && s_hwnd && s_barCtl)
-    {
-        RECT all{};
-        GetClientRect(s_hwnd, &all);
-        s_barCtl->put_Bounds(all);
-        return;
-    }
     if (!s_hwnd || !s_barCtl || !s_pageCtl) return;
     RECT c{};
     GetClientRect(s_hwnd, &c);
@@ -414,24 +366,10 @@ static void EndSession(bool tellPage)
     bool was = s_inSession;
     s_asking = s_granted = s_inSession = false;
     s_sessionOrigin.clear();
-    if (s_relay)
-    {
-        s_sessionClient = 0;
-        s_poseClient = 0;
-        s_locating = false;
-        if (s_hwnd) { KillTimer(s_hwnd, kFindTimer); KillTimer(s_hwnd, kLocateTimer); }
-        if (s_target) { StopCapture(); s_target = nullptr; }
-        {
-            std::lock_guard<std::mutex> g(s_frameLock);
-            s_crop = Crop();
-        }
-        ToBar(L"{\"t\":\"session\",\"on\":false}");
-        RelayList();
-    }
     if (was)
     {
         Event("session\t0");
-        if (!s_relay) ToBar(L"{\"t\":\"session\",\"on\":false}");
+        ToBar(L"{\"t\":\"session\",\"on\":false}");
         UpdateCrop();
     }
 }
@@ -605,16 +543,13 @@ static void OnBar(const std::wstring& text)
         if (arg(1) == L"allow")
         {
             s_granted = true;
-            if (s_relay) s_poseClient = s_sessionClient;
             ToSession(L"granted");
         }
         else
         {
             s_sessionOrigin.clear();
             ToSession(L"denied");
-            if (s_relay) s_sessionClient = 0;
         }
-        if (s_relay) RelayList();
     }
     else if (c == L"endsession") EndSession(true);
     else if (c == L"outside") OpenOutside(arg(1));
@@ -909,7 +844,7 @@ static void SetUpBar()
             CoTaskMemFree(msg);
             return S_OK;
         }).Get(), nullptr);
-    s_bar->Navigate((kAppOrigin + (s_relay ? L"/web/win/relay.html" : L"/web/win/chrome.html") + (s_devtools ? L"?dev=1" : L"")).c_str());
+    s_bar->Navigate((kAppOrigin + L"/web/win/chrome.html" + (s_devtools ? L"?dev=1" : L"")).c_str());
 }
 
 static void MakeWebViews()
@@ -928,20 +863,6 @@ static void MakeWebViews()
                 return S_OK;
             }
             s_env = env;
-            if (s_relay)
-            {
-                // MN1 Relay: only its own page, the whole window.
-                env->CreateCoreWebView2Controller(s_hwnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                    [](HRESULT hr, ICoreWebView2Controller* bar) -> HRESULT {
-                        if (FAILED(hr) || !bar) return S_OK;
-                        s_barCtl = bar;
-                        bar->get_CoreWebView2(&s_bar);
-                        SetUpBar();
-                        Layout();
-                        return S_OK;
-                    }).Get());
-                return S_OK;
-            }
             env->CreateCoreWebView2Controller(s_hwnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                 [](HRESULT hr, ICoreWebView2Controller* ctl) -> HRESULT {
                     if (FAILED(hr) || !ctl) return S_OK;
@@ -1050,396 +971,6 @@ static void StopCapture()
     s_item = nullptr;
 }
 
-// ---- MN1 Relay: pages in an ordinary browser, over a WebSocket ----------------------------------
-//
-// A page connects to ws://127.0.0.1:48761 (only pages of web sites, whose Origin the browser sets;
-// the Host must be this PC's own address, against DNS rebinding). Its messages are tab-separated
-// (request, begin x y w h, end); ours are JSON. A session: the page asks (request), the user allows
-// it in relay.html, the page lays out its canvas (begin) and gets a word to put in its window's
-// title (find), and once the window is found and captured, the canvas is looked for in the
-// picture by the pattern the page draws until we say it was found (located). The eyes go only to
-// the page allowed (WebEye_Send).
-
-static std::shared_ptr<Client> FindClient(int id)
-{
-    std::lock_guard<std::mutex> g(s_clientsLock);
-    for (auto& c : s_clients) if (c->id == id) return c;
-    return nullptr;
-}
-
-static bool SendRaw(SOCKET s, const char* p, int n)
-{
-    while (n > 0)
-    {
-        int r = send(s, p, n, 0);
-        if (r <= 0) return false;
-        p += r;
-        n -= r;
-    }
-    return true;
-}
-
-static bool RecvAll(SOCKET s, char* p, size_t n)
-{
-    while (n > 0)
-    {
-        int r = recv(s, p, (int)std::min<size_t>(n, 65536), 0);
-        if (r <= 0) return false;
-        p += r;
-        n -= r;
-    }
-    return true;
-}
-
-// A frame from us: never masked.
-static void SendFrame(Client& c, const std::string& data, unsigned char op = 0x1)
-{
-    std::string f;
-    f.push_back((char)(0x80 | op));
-    size_t n = data.size();
-    if (n < 126) f.push_back((char)n);
-    else if (n < 65536) { f.push_back((char)126); f.push_back((char)(n >> 8)); f.push_back((char)(n & 0xff)); }
-    else { f.push_back((char)127); for (int i = 7; i >= 0; i--) f.push_back((char)((n >> (i * 8)) & 0xff)); }
-    f += data;
-    std::lock_guard<std::mutex> g(c.sendLock);
-    SendRaw(c.s, f.data(), (int)f.size());
-}
-
-static void SendJson(int id, const std::string& json)
-{
-    if (auto c = FindClient(id)) SendFrame(*c, json);
-}
-
-static std::string LowerA(std::string s)
-{
-    for (auto& ch : s) ch = (char)tolower((unsigned char)ch);
-    return s;
-}
-
-static std::string WsAccept(const std::string& key)
-{
-    std::string s = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    BYTE hash[20]{};
-    DWORD size = sizeof hash;
-    HCRYPTPROV prov = 0;
-    HCRYPTHASH h = 0;
-    if (CryptAcquireContextW(&prov, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT))
-    {
-        if (CryptCreateHash(prov, CALG_SHA1, 0, 0, &h))
-        {
-            CryptHashData(h, (const BYTE*)s.data(), (DWORD)s.size(), 0);
-            CryptGetHashParam(h, HP_HASHVAL, hash, &size, 0);
-            CryptDestroyHash(h);
-        }
-        CryptReleaseContext(prov, 0);
-    }
-    char out[64]{};
-    DWORD chars = sizeof out;
-    CryptBinaryToStringA(hash, sizeof hash, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, out, &chars);
-    return std::string(out, chars);
-}
-
-static void OnClientOpen(int id);
-static void OnClientClosed(int id);
-static void OnRelay(int id, const std::string& text);
-
-static void ClientThread(std::shared_ptr<Client> c)
-{
-    std::string req;
-    char buf[2048];
-    while (req.find("\r\n\r\n") == std::string::npos && req.size() < 16384)
-    {
-        int r = recv(c->s, buf, sizeof buf, 0);
-        if (r <= 0) break;
-        req.append(buf, r);
-    }
-    std::string key, origin, host, upgrade;
-    bool get = req.compare(0, 4, "GET ") == 0;
-    for (size_t at = req.find("\r\n"); at != std::string::npos;)
-    {
-        size_t next = req.find("\r\n", at + 2);
-        if (next == std::string::npos) break;
-        std::string line = req.substr(at + 2, next - at - 2);
-        at = next;
-        if (line.empty()) break;
-        size_t colon = line.find(':');
-        if (colon == std::string::npos) continue;
-        std::string name = LowerA(line.substr(0, colon)), value = line.substr(colon + 1);
-        while (!value.empty() && (value[0] == ' ' || value[0] == '\t')) value.erase(0, 1);
-        while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.pop_back();
-        if (name == "sec-websocket-key") key = value;
-        else if (name == "origin") origin = value;
-        else if (name == "host") host = LowerA(value);
-        else if (name == "upgrade") upgrade = LowerA(value);
-    }
-    const std::string port = ":" + std::to_string(kRelayPort);
-    bool ok = get && !key.empty() && upgrade == "websocket"
-        && (host == "127.0.0.1" + port || host == "localhost" + port)
-        && (origin.compare(0, 8, "https://") == 0 || origin.compare(0, 7, "http://") == 0);
-    if (!ok)
-    {
-        const char* no = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        SendRaw(c->s, no, (int)strlen(no));
-        closesocket(c->s);
-        return;
-    }
-    DWORD forever = 0;
-    setsockopt(c->s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&forever, sizeof forever);
-    std::string yes = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + WsAccept(key) + "\r\n\r\n";
-    SendRaw(c->s, yes.data(), (int)yes.size());
-    c->origin = Lower(Widen(origin.c_str()));
-    {
-        std::lock_guard<std::mutex> g(s_clientsLock);
-        s_clients.push_back(c);
-    }
-    int id = c->id;
-    Run([id] { OnClientOpen(id); });
-    for (;;)
-    {
-        unsigned char h[2];
-        if (!RecvAll(c->s, (char*)h, 2)) break;
-        bool fin = (h[0] & 0x80) != 0, masked = (h[1] & 0x80) != 0;
-        int op = h[0] & 0x0f;
-        uint64_t n = h[1] & 0x7f;
-        if (n == 126)
-        {
-            unsigned char e[2];
-            if (!RecvAll(c->s, (char*)e, 2)) break;
-            n = ((uint64_t)e[0] << 8) | e[1];
-        }
-        else if (n == 127)
-        {
-            unsigned char e[8];
-            if (!RecvAll(c->s, (char*)e, 8)) break;
-            n = 0;
-            for (int i = 0; i < 8; i++) n = (n << 8) | e[i];
-        }
-        if (!masked || n > 65536) break;   // (a page's messages are masked and short)
-        unsigned char mask[4];
-        if (!RecvAll(c->s, (char*)mask, 4)) break;
-        std::string data((size_t)n, '\0');
-        if (n && !RecvAll(c->s, &data[0], (size_t)n)) break;
-        for (size_t i = 0; i < data.size(); i++) data[i] = (char)(data[i] ^ mask[i & 3]);
-        if (op == 0x8) { SendFrame(*c, data.substr(0, 2), 0x8); break; }
-        if (op == 0x9) { SendFrame(*c, data, 0xA); continue; }
-        if (op == 0xA) continue;
-        if (op != 0x1 || !fin) break;      // no binary or fragmented messages
-        Run([id, data] { OnRelay(id, data); });
-    }
-    {
-        std::lock_guard<std::mutex> g(s_clientsLock);
-        for (size_t i = 0; i < s_clients.size(); i++)
-            if (s_clients[i] == c) { s_clients.erase(s_clients.begin() + i); break; }
-    }
-    {
-        std::lock_guard<std::mutex> g(c->sendLock);
-        closesocket(c->s);
-        c->s = INVALID_SOCKET;
-    }
-    Run([id] { OnClientClosed(id); });
-}
-
-static void AcceptThread()
-{
-    for (;;)
-    {
-        SOCKET s = accept(s_listen, nullptr, nullptr);
-        if (s == INVALID_SOCKET) return;
-        {
-            std::lock_guard<std::mutex> g(s_clientsLock);
-            if (s_clients.size() >= 16) { closesocket(s); continue; }
-        }
-        BOOL one = TRUE;
-        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof one);
-        // A page that stops reading must not hold Unity up (the eyes are sent from Unity's thread).
-        DWORD sendMs = 200, handshakeMs = 5000;
-        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&sendMs, sizeof sendMs);
-        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&handshakeMs, sizeof handshakeMs);
-        auto c = std::make_shared<Client>();
-        c->id = ++s_nextClient;
-        c->s = s;
-        std::thread(ClientThread, c).detach();
-    }
-}
-
-static bool StartServer()
-{
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
-    s_listen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s_listen == INVALID_SOCKET) return false;
-    BOOL one = TRUE;
-    setsockopt(s_listen, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&one, sizeof one);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_port = htons((u_short)kRelayPort);
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   // this PC only
-    if (bind(s_listen, (sockaddr*)&a, sizeof a) != 0 || listen(s_listen, 8) != 0)
-    {
-        closesocket(s_listen);
-        s_listen = INVALID_SOCKET;
-        return false;
-    }
-    s_acceptThread = std::thread(AcceptThread);
-    return true;
-}
-
-static void StopServer()
-{
-    if (s_listen != INVALID_SOCKET) { closesocket(s_listen); s_listen = INVALID_SOCKET; }
-    if (s_acceptThread.joinable()) s_acceptThread.join();
-    std::lock_guard<std::mutex> g(s_clientsLock);
-    for (auto& c : s_clients) shutdown(c->s, SD_BOTH);
-}
-
-// relay.html: the sites connected and the one in a session.
-static void RelayList()
-{
-    std::wstring j = L"{\"t\":\"clients\",\"items\":[";
-    std::set<std::wstring> seen;
-    {
-        std::lock_guard<std::mutex> g(s_clientsLock);
-        for (auto& c : s_clients)
-        {
-            if (!seen.insert(c->origin).second) continue;
-            if (seen.size() > 1) j += L",";
-            j += JsonString(c->origin);
-        }
-    }
-    j += L"],\"session\":" + JsonString(s_granted ? s_sessionOrigin : L"") + L"}";
-    ToBar(j);
-}
-
-static void OnClientOpen(int id)
-{
-    std::string panel;
-    {
-        std::lock_guard<std::mutex> g(s_clientsLock);
-        panel = s_lastPanel;
-    }
-    if (!panel.empty()) SendJson(id, panel);
-    RelayList();
-}
-
-static void OnClientClosed(int id)
-{
-    if (id == s_sessionClient) EndSession(false);
-    RelayList();
-}
-
-// MN1 Relay's window to the front, to ask (the user is in the browser).
-static void ShowRelay()
-{
-    if (IsIconic(s_hwnd)) ShowWindow(s_hwnd, SW_RESTORE);
-    SetWindowPos(s_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetWindowPos(s_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetForegroundWindow(s_hwnd);
-    FLASHWINFO fi{sizeof fi, s_hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 3, 0};
-    FlashWindowEx(&fi);
-}
-
-static void Lost(const std::wstring& why)
-{
-    if (s_sessionClient) SendJson(s_sessionClient, "{\"t\":\"lost\"}");
-    ToBar(L"{\"t\":\"error\",\"text\":" + JsonString(why) + L"}");
-    EndSession(false);
-}
-
-static void StartLocate()
-{
-    s_locRestart = true;
-    s_locating = true;
-    SetTimer(s_hwnd, kLocateTimer, 6000, nullptr);
-}
-
-// The browser's window whose title has the word (not one of ours).
-static void FindTarget()
-{
-    struct Find { std::wstring word; HWND found; } f{L"[" + s_word + L"]", nullptr};
-    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
-        auto* f = (Find*)lp;
-        if (!IsWindowVisible(h)) return TRUE;
-        DWORD pid = 0;
-        GetWindowThreadProcessId(h, &pid);
-        if (pid == GetCurrentProcessId()) return TRUE;
-        wchar_t title[512];
-        if (GetWindowTextW(h, title, 512) <= 0) return TRUE;
-        if (wcsstr(title, f->word.c_str())) { f->found = h; return FALSE; }
-        return TRUE;
-    }, (LPARAM)&f);
-    if (f.found)
-    {
-        KillTimer(s_hwnd, kFindTimer);
-        s_target = f.found;
-        StartCapture(s_target);
-        StartLocate();
-    }
-    else if (++s_findTries > 60)
-    {
-        KillTimer(s_hwnd, kFindTimer);
-        Lost(L"ブラウザのウィンドウが見つかりませんでした。");
-    }
-}
-
-static void OnLocated()
-{
-    KillTimer(s_hwnd, kLocateTimer);
-    if (s_sessionClient) SendJson(s_sessionClient, "{\"t\":\"located\"}");
-}
-
-static std::wstring NewWord()
-{
-    std::random_device rd;
-    wchar_t w[16];
-    swprintf_s(w, L"MN1-%08x", (unsigned)rd());
-    return w;
-}
-
-static void OnRelay(int id, const std::string& text)
-{
-    auto c = FindClient(id);
-    if (!c) return;
-    auto m = Split(Widen(text.c_str()), L'\t');
-    const std::wstring& t = m[0];
-    if (t == L"request")
-    {
-        // The newest page to ask takes the display.
-        if (s_sessionClient && s_sessionClient != id) EndSession(true);
-        s_sessionClient = id;
-        s_sessionOrigin = c->origin;
-        s_asking = true;
-        s_granted = false;
-        ToBar(L"{\"t\":\"ask\",\"origin\":" + JsonString(c->origin) + L"}");
-        ShowRelay();
-    }
-    else if (t == L"begin" && m.size() >= 5)
-    {
-        if (id != s_sessionClient || !s_granted) return;
-        s_locW = _wtoi(m[3].c_str());
-        s_locH = _wtoi(m[4].c_str());
-        if (s_locW < 96 || s_locH < 8) return;
-        if (!s_inSession)
-        {
-            s_inSession = true;
-            Event("session\t1");
-            ToBar(L"{\"t\":\"session\",\"on\":true,\"origin\":" + JsonString(s_sessionOrigin) + L"}");
-            RelayList();
-        }
-        if (s_target && IsWindow(s_target)) StartLocate();   // (laid out again: the same window)
-        else
-        {
-            s_word = NewWord();
-            s_findTries = 0;
-            SendJson(id, "{\"t\":\"find\",\"word\":\"" + Narrow(s_word) + "\"}");
-            SetTimer(s_hwnd, kFindTimer, 50, nullptr);
-        }
-    }
-    else if (t == L"end")
-    {
-        if (id == s_sessionClient) EndSession(false);
-    }
-}
-
 // ---- the window --------------------------------------------------------------------------------
 
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -1458,14 +989,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_SIZE:
         if (wp != SIZE_MINIMIZED) Layout();
-        return 0;
-    case WM_TIMER:
-        if (wp == kFindTimer) FindTarget();
-        else if (wp == kLocateTimer)
-        {
-            KillTimer(h, kLocateTimer);
-            if (s_locating) Lost(L"ブラウザのウィンドウの中に、ページの立体表示の画像が見つかりませんでした。立体表示のあいだは、ブラウザのウィンドウを最小化したり、ほかのウィンドウで覆ったりしないでください。");
-        }
         return 0;
     case WM_MOVE:
     case WM_EXITSIZEMOVE:
@@ -1523,9 +1046,7 @@ static void Thread(int width, int height)
     int h = std::min<int>(MulDiv(height, dpiX, 96), (work.bottom - work.top) * 92 / 100);
     int x = work.left + (work.right - work.left - w) / 2;
     int y = work.top + (work.bottom - work.top - h) / 2;
-    // MN1 Relay: at the right, out of the way of the browser.
-    if (s_relay) x = work.right - w - MulDiv(24, dpiX, 96);
-    s_hwnd = CreateWindowExW(0, wc.lpszClassName, s_relay ? L"MN1 Relay" : L"MN1 Browser", WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, wc.hInstance, nullptr);
+    s_hwnd = CreateWindowExW(0, wc.lpszClassName, L"MN1 Browser", WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, wc.hInstance, nullptr);
     BOOL dark = TRUE;
     DwmSetWindowAttribute(s_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
     COLORREF caption = RGB(32, 33, 36);
@@ -1534,9 +1055,7 @@ static void Thread(int width, int height)
     SetForegroundWindow(s_hwnd);
     UpdateWindow(s_hwnd);
     MakeWebViews();
-    if (!s_relay) StartCapture(s_hwnd);
-    else if (!StartServer())
-        Event("error\tポート " + std::to_string(kRelayPort) + " を使えません。MN1 Relay がほかにも動いていないか確かめてください。");
+    StartCapture(s_hwnd);
     s_running = true;
 
     MSG msg;
@@ -1546,7 +1065,6 @@ static void Thread(int width, int height)
         DispatchMessageW(&msg);
     }
     StopCapture();
-    if (s_relay) StopServer();
     s_barCtl.Reset(); s_pageCtl.Reset(); s_bar.Reset(); s_page.Reset(); s_env.Reset();
     s_running = false;
 }
@@ -1584,40 +1102,6 @@ static void MakeOut(int w, int h)
     s_outH = h;
 }
 
-// MN1 Relay: where the canvas is in a captured frame of the browser's window. The page draws, in
-// its canvas's top-left corner, 24 cells of 4x4 pixels with the pattern kLocate (white = 1) and
-// below them 4 rows with the opposite; found by the cells' centres, then exactly by the edge
-// between the first two cells (white, black) and between the two rows of the first cell.
-static bool FindCanvas(const BYTE* p, UINT pitch, int W, int H, int cw, int ch, int& ox, int& oy)
-{
-    auto g = [&](int x, int y) -> int { return p[(size_t)y * pitch + (size_t)x * 4 + 1]; };   // green
-    const int A = kLocate, B = ~kLocate;
-    for (int y = 0; y + 9 <= H; y++)
-        for (int x = 0; x + 100 <= W; x++)
-        {
-            int i = 0;
-            for (; i < 24; i++)
-            {
-                int cx = x + i * 4 + 2;
-                int a = g(cx, y + 2), b = g(cx, y + 6);
-                if ((A >> i) & 1 ? a < 160 : a > 95) break;
-                if ((B >> i) & 1 ? b < 160 : b > 95) break;
-            }
-            if (i < 24) continue;
-            int x0 = -1, y0 = -1;
-            for (int cx = x; cx <= x + 6; cx++)
-                if (g(cx, y + 2) >= 160 && g(cx + 1, y + 2) <= 95) { x0 = cx - 3; break; }
-            if (x0 < 0) continue;
-            for (int r = y; r <= y + 7 && r + 1 < H; r++)
-                if (g(x0 + 1, r) >= 160 && g(x0 + 1, r + 1) <= 95) { y0 = r - 3; break; }
-            if (y0 < 0 || x0 + cw > W || y0 + ch > H) continue;
-            ox = x0;
-            oy = y0;
-            return true;
-        }
-    return false;
-}
-
 static ID3D11Texture2D* Staging(UINT w, UINT h, DXGI_FORMAT f)
 {
     D3D11_TEXTURE2D_DESC s{};
@@ -1632,41 +1116,6 @@ static ID3D11Texture2D* Staging(UINT w, UINT h, DXGI_FORMAT f)
     ID3D11Texture2D* t = nullptr;
     s_capDevice->CreateTexture2D(&s, nullptr, &t);
     return t;
-}
-
-// (capture side) MN1 Relay: looks for the canvas in a whole frame of the browser's window.
-static void Locate(ID3D11Texture2D* src)
-{
-    s_locRestart = false;
-    D3D11_TEXTURE2D_DESC d;
-    src->GetDesc(&d);
-    if (!s_locStage || s_locStageW != d.Width || s_locStageH != d.Height)
-    {
-        if (s_locStage) s_locStage->Release();
-        s_locStage = Staging(d.Width, d.Height, d.Format);
-        if (!s_locStage) return;
-        s_locStageW = d.Width;
-        s_locStageH = d.Height;
-    }
-    s_capCtx->CopyResource(s_locStage, src);
-    D3D11_MAPPED_SUBRESOURCE map{};
-    if (FAILED(s_capCtx->Map(s_locStage, 0, D3D11_MAP_READ, 0, &map))) return;   // (waits: not Unity's thread)
-    int x = 0, y = 0;
-    bool found = FindCanvas((const BYTE*)map.pData, map.RowPitch, (int)d.Width, (int)d.Height, s_locW, s_locH, x, y);
-    s_capCtx->Unmap(s_locStage, 0);
-    if (!found || s_locRestart) return;
-    {
-        std::lock_guard<std::mutex> g(s_frameLock);
-        Crop c;
-        c.x = x;
-        c.y = y;
-        c.w = s_locW;
-        c.h = s_locH;
-        c.xr = true;
-        s_crop = c;
-    }
-    s_locating = false;
-    Run([] { OnLocated(); });
 }
 
 // (capture side) A slot to write: never the newest picture (Unity may be about to take it), never
@@ -1736,13 +1185,6 @@ static void OnCaptured(ID3D11Texture2D* src)
 {
     std::lock_guard<std::mutex> capture(s_capLock);
     if (!s_capCtx) return;
-    if (s_locating)
-    {
-        // A search takes a few ms: every third frame is plenty.
-        static int n;
-        if (n++ % 3 == 0) Locate(src);
-        return;
-    }
     Crop c;
     bool frozen;
     {
@@ -1910,34 +1352,6 @@ UNITY_INTERFACE_EXPORT bool WebEye_Start(const char* home, const char* webRoot, 
     return true;
 }
 
-// MN1 Relay: webRoot holds web/win/relay.html (StreamingAssets); userData: WebView2's profile folder.
-UNITY_INTERFACE_EXPORT bool WebEye_StartRelay(const char* webRoot, const char* userData, bool devtools)
-{
-    if (s_thread.joinable()) return true;
-    s_relay = true;
-    s_webRoot = Widen(webRoot);
-    s_userData = Widen(userData);
-    s_devtools = devtools;
-    if (ReadFileText(s_webRoot + L"\\web\\win\\relay.html").empty()) return false;
-    s_thread = std::thread(Thread, 400, 640);
-    return true;
-}
-
-// MN1 Relay: a JSON message for the page allowed a session (all = false: the eyes), or for every
-// page (all = true: the panel; the newest is also kept for pages that connect later).
-UNITY_INTERFACE_EXPORT void WebEye_Send(const char* json, bool all)
-{
-    std::string j = json;
-    std::vector<std::shared_ptr<Client>> to;
-    {
-        std::lock_guard<std::mutex> g(s_clientsLock);
-        if (all) s_lastPanel = j;
-        int id = s_poseClient;
-        for (auto& c : s_clients) if (all || (id && c->id == id)) to.push_back(c);
-    }
-    for (auto& c : to) SendFrame(*c, j);
-}
-
 UNITY_INTERFACE_EXPORT void WebEye_Stop()
 {
     if (!s_thread.joinable()) return;
@@ -1983,8 +1397,6 @@ UNITY_INTERFACE_EXPORT void* WebEye_Picture(int* w, int* h, int* xr, int* frames
     *h = s_outH;
     *xr = s_outXr ? 1 : 0;
     *frames = s_shownFrame;
-    // MN1 Relay shows nothing outside a session (or before the canvas is found).
-    if (s_relay && s_crop.w == 0) return nullptr;
     return s_outSrv;
 }
 

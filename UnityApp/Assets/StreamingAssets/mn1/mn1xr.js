@@ -4,9 +4,11 @@
 // too (<script src="mn1xr.js">) for ordinary browsers, and then the app's copy is the one that runs.
 //
 // How it works: the app sends, every frame of a stereo session,
-//   __mn1(seq, leftEye, rightEye, leftBottom, rightBottom, leftUp)
+//   __mn1(seq, leftEye, rightEye, leftBottom, rightBottom, leftUp, lag)
 // the two eyes and three corners of the ELF-MN1's panel (right-handed, metres, y up, the viewer
 // on +z), and, outside a session, only the panel: __mn1panel(leftBottom, rightBottom, leftUp).
+// lag is 1 only while the app measures the lag (a development option): then seq is drawn in the
+// canvas's top-left corner for the app to read back; otherwise the canvas carries no mark.
 // An immersive session draws, as any WebXR page does, both views into its WebGL canvas; this
 // script lays that canvas over the page (left eye in the left half) and tells the app where it
 // is, and the app lays each half onto the panel for that eye.
@@ -60,6 +62,7 @@
 
   let C = null;   // the panel's corners { lb, rb, lu }
   let E = null;   // the eyes { seq, l, r }, only while a session runs
+  let lagMark = false;   // the app measures the lag: seq goes in the canvas's top pixel rows
   let active = null, asking = null;
   let ws = null, wsOpen = false, firstTry = null, retries = 0;
   const send = m => {
@@ -68,8 +71,9 @@
   };
   const hook = (name, fn) => Object.defineProperty(window, name, { value: fn, writable: false, configurable: false });
   hook('__mn1panel', (lb, rb, lu) => { C = { lb, rb, lu }; });
-  hook('__mn1', (seq, l, r, lb, rb, lu) => {
+  hook('__mn1', (seq, l, r, lb, rb, lu, lag) => {
     C = { lb, rb, lu };
+    lagMark = !!lag;
     if (active) E = { seq, l, r };
   });
   function fromApp(m) {
@@ -90,6 +94,7 @@
     const layer = active && active.renderState.baseLayer;
     if (m.t === 'panel' || m.t === 'pose') {
       C = { lb: m.lb, rb: m.rb, lu: m.lu };
+      if (m.t === 'pose') lagMark = !!m.lag;
       if (m.t === 'pose' && active) E = { seq: m.seq, l: m.l, r: m.r };
     } else if (m.t === 'find') { if (layer) layer._find(String(m.word)); }
     else if (m.t === 'located') { if (layer) layer._found(); }
@@ -415,10 +420,12 @@
       this._saved = null;
       window.dispatchEvent(new Event('resize'));
     }
-    // seq in the top pixel row (24 cells of 4x4, white = 1, lowest bit first): the app reads it
-    // back to measure the lag. While MN1 Relay looks for the canvas: the pattern LOCATE in those
-    // cells and its opposite in the 4 rows below. The page's own GL state is put back as it was.
+    // While the app measures the lag: seq in the top pixel rows (24 cells of 4x4, white = 1,
+    // lowest bit first), for the app to read back. While MN1 Relay looks for the canvas: the
+    // pattern LOCATE in those cells and its opposite in the 4 rows below. Otherwise nothing.
+    // The page's own GL state is put back as it was.
     _mark(seq) {
+      if (!this._locating && !lagMark) return;
       const gl = this.context, H = this._canvas.height;
       const fb = gl.getParameter(gl.FRAMEBUFFER_BINDING), sc = gl.isEnabled(gl.SCISSOR_TEST);
       const box = gl.getParameter(gl.SCISSOR_BOX), cc = gl.getParameter(gl.COLOR_CLEAR_VALUE), cm = gl.getParameter(gl.COLOR_WRITEMASK);

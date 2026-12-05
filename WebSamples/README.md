@@ -18,7 +18,7 @@ ELF-MN1 に立体表示する Web ページのサンプルです。MN1 Browser �
 
 ## MN1 Relay と Chrome で開く
 
-1. ELF-MN1 を接続した Windows PC で、MN1 Relay を起動します。
+1. ELF-MN1 を接続した Windows PC で、MN1 Relay を起動します。MN1 Relay は別のリポジトリ [elf-mn1-relay](https://github.com/YamaguchiAHI/elf-mn1-relay) で公開しています。
 2. このフォルダで次のコマンドを実行します。
 
     ```

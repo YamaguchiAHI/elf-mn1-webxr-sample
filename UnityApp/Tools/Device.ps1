@@ -33,6 +33,7 @@ switch ($Command) {
         $extra = @()
         if ($A -ne '') { $extra += @('--es', 'url', "'$A'") }
         if ($env:MN1_BRIGHTNESS) { $extra += @('--ei', 'mn1_brightness', $env:MN1_BRIGHTNESS) }
+        if ($env:MN1_MEASURE_LAG -eq '1') { $extra += @('--ei', 'measure_lag', '1') }
         & $adb shell am start -n "$package/com.unity3d.player.UnityPlayerGameActivity" @extra
     }
     'stop' { & $adb shell am force-stop $package }

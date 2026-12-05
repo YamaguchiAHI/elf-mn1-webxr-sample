@@ -91,55 +91,11 @@ public static class WebEyeBuild
         Debug.Log($"[WebEyeBuild] Windows build {report.summary.result}: {report.summary.totalErrors} errors -> {Path.GetFullPath(ExePath)}");
         if (Application.isBatchMode) EditorApplication.Exit(report.summary.result == BuildResult.Succeeded ? 0 : 1);
     }
-
-    // MN1 Relay: the same app without a browser of its own (the MN1_RELAY define), for pages in an
-    // ordinary browser on the PC. From a terminal: -executeMethod WebEyeBuild.BuildWindowsRelay
-    const string RelayExePath = "Build/WindowsRelay/MN1Relay.exe";
-
-    [MenuItem("MN1 Browser/Build Windows (MN1 Relay)")]
-    public static void BuildWindowsRelay()
-    {
-        if (!File.Exists(ScenePath)) MakeScene();
-        var standalone = NamedBuildTarget.Standalone;
-        PlayerSettings.productName = "MN1 Relay";
-        PlayerSettings.companyName = "Akemori Soft";
-        var icon = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/WebEye/AppIcon.png");
-        if (icon != null) PlayerSettings.SetIcons(NamedBuildTarget.Unknown, new[] { icon }, IconKind.Any);
-        PlayerSettings.SetApplicationIdentifier(standalone, "com.ahi.mn1relay");
-        PlayerSettings.SetScriptingBackend(standalone, ScriptingImplementation.Mono2x);
-        PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
-        PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 });
-        PlayerSettings.runInBackground = true;
-        PlayerSettings.visibleInBackground = true;
-        PlayerSettings.forceSingleInstance = true;
-        Directory.CreateDirectory(Path.GetDirectoryName(RelayExePath));
-        BuildReport report;
-        try
-        {
-            report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
-            {
-                scenes = new[] { ScenePath },
-                locationPathName = RelayExePath,
-                target = BuildTarget.StandaloneWindows64,
-                targetGroup = BuildTargetGroup.Standalone,
-                extraScriptingDefines = new[] { "MN1_RELAY" },
-                options = Application.isBatchMode && System.Environment.GetEnvironmentVariable("MN1_DEV_BUILD") == "1" ? BuildOptions.Development : BuildOptions.None,
-            });
-        }
-        finally
-        {
-            // The project stays MN1 Browser's.
-            PlayerSettings.productName = "MN1 Browser";
-            PlayerSettings.SetApplicationIdentifier(standalone, "com.ahi.mn1browser");
-        }
-        Debug.Log($"[WebEyeBuild] MN1 Relay build {report.summary.result}: {report.summary.totalErrors} errors -> {Path.GetFullPath(RelayExePath)}");
-        if (Application.isBatchMode) EditorApplication.Exit(report.summary.result == BuildResult.Succeeded ? 0 : 1);
-    }
 }
 
 // Copies ../WebSamples into Assets/StreamingAssets/samples before each build. The samples carry
-// their own copy of mn1xr.js (for ordinary browsers with MN1 Relay): it is brought up to date with
-// the app's (StreamingAssets/mn1/mn1xr.js) first.
+// their own copy of mn1xr.js (for ordinary browsers with MN1 Relay, a separate app): it is brought
+// up to date with the app's (StreamingAssets/mn1/mn1xr.js) first.
 class CopyWebSamples : IPreprocessBuildWithReport
 {
     public int callbackOrder => 0;

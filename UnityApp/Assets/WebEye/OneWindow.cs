@@ -2,7 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 
-// Windows: the browser's window (or MN1 Relay's) is the app's only window on the PC.
+// Windows: the browser's window is the app's only window on the PC.
 //  - Sony's PortraitSRDManager opens a second Unity window, a preview of the ELF-MN1 (empty in this
 //    app), on the PC's main screen whenever the PC has two or more monitors, and opens it again
 //    whenever it is hidden or minimised. It is left shown, so the plugin leaves it alone, but small
