@@ -43,6 +43,8 @@
 - [ELF-MN1 向けのサイトを作る](docs/site-guide.md)：座標系、`window.MN1`、対応している WebXR の機能、three.js での注意点
 - [MN1 Browser の仕組み](docs/app.md)：画像が ELF-MN1 に届くまでの流れ、WebXR の提供方法、安全のための対策
 
+印刷や配布に使える PDF 版もあります（[ELF-MN1 向けのサイトを作る](docs/site-guide.pdf)、[MN1 Browser の仕組み](docs/app.pdf)）。
+
 ## 必要なもの
 
 | 必要なもの | 補足 |
