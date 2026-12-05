@@ -267,8 +267,9 @@ UnityApp/
       web/win/                     Windows 版のアドレスバーとメニュー（chrome.html）、QR コードのデコード（jsQR）、
                                    MN1 Relay のウィンドウ（relay.html）
     WebEye/WebEyeHost.cs           ページの画像を ELF-MN1 に表示する
-    WebEye/FramePacing.cs          Windows 版で、Unity の描画を 60 fps に合わせる
-    WebEye/SrdWatchOffMain.cs      Windows 版で、ELF-MN1 の台数を調べるプラグインの処理をメインスレッドの外で動かす
+    WebEye/FramePacing.cs          Windows 版と MN1 Relay で、Unity の描画を 60 fps に合わせる
+    WebEye/OneWindow.cs            Windows 版と MN1 Relay で、ソニーのプラグインのプレビューのウィンドウを画面の外に移す
+    WebEye/SrdWatchOffMain.cs      Windows 版と MN1 Relay で、ELF-MN1 の台数を調べるプラグインの処理をメインスレッドの外で動かす
     Shared/Scripts/                ELF-MN1 との接続
     Editor/WebEyeBuild.cs          シーンの作成とビルド
   Native/WebEyeWin/                Windows 版のブラウザと MN1 Relay（C++）

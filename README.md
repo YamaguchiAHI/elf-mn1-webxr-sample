@@ -90,8 +90,9 @@ await renderer.xr.setSession(session);   // three.js の場合
 | ソフトウェア | ライセンス |
 |---|---|
 | Spatial Reality Display Plugin for Unity（Sony Corporation） | BSD 3-Clause License（uHomography（MIT License）を含む）。このリポジトリには含まれていません。ELF-MN1 のランタイムには、ソニーの使用許諾契約が適用されます。 |
-| AndroidX WebKit、CameraX（Android 版） | Apache License 2.0 |
+| AndroidX（WebKit、CameraX ほか。Android 版） | Apache License 2.0 |
 | ZXing（Android 版） | Apache License 2.0 |
+| usb-serial-for-android（Android 版） | MIT License |
 | WebView2 SDK（Microsoft、Windows 版） | BSD 3-Clause License と同等の Microsoft のライセンス |
 | jsQR（Windows 版） | Apache License 2.0 |
 | Material Icons（Google） | Apache License 2.0 |
