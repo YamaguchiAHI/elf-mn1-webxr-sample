@@ -27,7 +27,7 @@ button { font: inherit; color: inherit; }
 .ib:hover { background: #ffffff14; }
 .ib:active { background: #ffffff24; }
 .ib:disabled { opacity: .35; cursor: default; background: none; }
-#pill { flex: 1; min-width: 0; height: 40px; display: flex; align-items: center; gap: 6px; background: var(--surface); border-radius: 20px; padding: 0 4px 0 6px; margin: 0 4px; border: 2px solid transparent; }
+#pill { flex: 1; min-width: 200px; height: 40px; display: flex; align-items: center; gap: 6px; background: var(--surface); border-radius: 20px; padding: 0 4px 0 6px; margin: 0 4px; border: 2px solid transparent; }
 #pill.editing { border-color: var(--accent); background: #35363a; }
 #lock { width: 32px; height: 32px; }
 #lock svg { width: 18px; height: 18px; }
@@ -38,6 +38,8 @@ button { font: inherit; color: inherit; }
 #addr::placeholder { color: var(--dim); }
 #pillAction { width: 32px; height: 32px; }
 #pillAction svg { width: 20px; height: 20px; }
+#fps { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 6px 0 10px; color: var(--dim); white-space: nowrap; }
+@media (max-width: 640px) { #fps { display: none; } }
 #mn1 { position: relative; }
 #mn1 .dot { position: absolute; right: 7px; top: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); box-shadow: 0 0 0 2px var(--bar); }
 #mn1.on .dot { background: var(--ok); }
@@ -102,6 +104,7 @@ video, #qrPicture { display: block; width: calc(100% - 48px); margin: 4px 24px 0
     <input id="addr" spellcheck="false" autocomplete="off" placeholder="検索または URL を入力" aria-label="アドレス">
     <button class="ib" id="pillAction" aria-label="QR コードを読む"></button>
   </div>
+  <span id="fps" class="mono" title="ELF-MN1 の表示のフレームレート"></span>
   <button class="ib" id="mn1" title="ELF-MN1" aria-label="ELF-MN1"><span class="dot"></span></button>
   <button class="ib" id="more" title="メニュー" aria-label="メニュー"></button>
   <div id="progress"></div>
@@ -591,7 +594,7 @@ if (wv) wv.addEventListener('message', e => {
     case 'external': askExternal(m.url); break;
     case 'ask': askStereo(m.origin); break;
     case 'session': state.session = m.on; showAddress(); fillMn1(); break;
-    case 'mn1': state.mn1 = m; showAddress(); fillMn1(); break;
+    case 'mn1': state.mn1 = m; $('fps').textContent = m.state === 2 ? (m.fps || '') : ''; showAddress(); fillMn1(); break;
     case 'snapshot': snapshot = m.data; if (current) $('cover').style.backgroundImage = `url("${snapshot}")`; break;
     case 'scan': openQr(); break;
     case 'focusAddress': $('addr').focus(); break;

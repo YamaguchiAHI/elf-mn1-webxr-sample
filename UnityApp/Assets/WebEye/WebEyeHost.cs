@@ -48,6 +48,11 @@ public class WebEyeHost : MonoBehaviour
 
     int _pictures, _picturesLastSecond, _framesLastSecond, _lagCount;
     float _secondStart, _pageFps, _unityFps, _lag, _lagSum;
+    // Steadiness: the longest frame and the frames that ran long (over 1.5 frames at 60 fps).
+    float _frameMax, _frameMaxShown;
+    int _longFrames, _longFramesShown;
+    int _arrivedLast, _copiedLast;                // Windows: window frames captured, pictures handed on
+    float _capFps, _copyFps;
 
     bool Running => _web != null || _win;
     static readonly bool _keepPreview = HasArg("-mn1-preview");   // for development: Sony's preview window stays
@@ -152,8 +157,12 @@ public class WebEyeHost : MonoBehaviour
     void LateUpdate()
     {
         _frames++;
+        var dt = Time.unscaledDeltaTime;
+        if (dt > _frameMax) _frameMax = dt;
+        if (dt > 1.5f / 60f) _longFrames++;
         PollWindows();
         Measure();
+        if (_win) TakePictureWindows();
         if (!Running || !Corners(out var lb, out var rb, out var ru, out var lu)) return;
         FindEyeCameras();
         if (_leftCam != null && _rightCam != null)
@@ -168,8 +177,7 @@ public class WebEyeHost : MonoBehaviour
                 else Js($"window.__mn1panel&&__mn1panel({V(lb)},{V(rb)},{V(lu)})");
             }
         }
-        if (_win) TakePictureWindows();
-        else
+        if (!_win)
         {
             // A new picture every frame in a session, every other frame for the flat page.
             if (_xr || (_frames & 1) == 0) _web.Call("request", FlatWidth);
@@ -206,17 +214,37 @@ public class WebEyeHost : MonoBehaviour
         _lag = _lagCount > 0 ? _lagSum / _lagCount : 0;
         _lagSum = 0;
         _lagCount = 0;
+        _frameMaxShown = _frameMax;
+        _longFramesShown = _longFrames;
+        _frameMax = 0;
+        _longFrames = 0;
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        if (_win)
+        {
+            Win.WebEye_Stats(out var arrived, out var copied);
+            _capFps = (arrived - _arrivedLast) / dt;
+            _copyFps = (copied - _copiedLast) / dt;
+            _arrivedLast = arrived;
+            _copiedLast = copied;
+        }
+#endif
         var mode = _xr ? $"立体 {_picW}x{_picH}" : _relay ? "待機中" : "平面";
         var state = Mn1Connect.Busy ? 1 : Mn1Connect.Connected ? 2 : 0;
         var title = state == 1 ? "ELF-MN1 に接続しています…" : state == 2 ? "ELF-MN1 に接続しています" : "ELF-MN1 は接続されていません";
         var note = state == 2 ? "" : Mn1Connect.Note;
-        var stats = $"{mode}　ページ {_pageFps:0} fps　Unity {_unityFps:0} fps" + (_xr ? $"　遅れ {_lag:0.0} フレーム" : "");
+        var stats = $"{mode}　ページ {_pageFps:0} fps　Unity {_unityFps:0} fps（最長 {_frameMaxShown * 1000:0} ms）" + (_xr ? $"　遅れ {_lag:0.0} フレーム" : "");
         if (_web != null) _web.Call("mn1Status", state, title, note, Mn1Connect.ButtonLabel, stats);
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
         // (no connect button on Windows: the SDK connects as the app starts)
-        else if (_win) Win.WebEye_Status($"{{\"t\":\"mn1\",\"state\":{state},\"title\":{J(title)},\"note\":{J(_winNote ?? note)},\"button\":\"\",\"stats\":{J(stats)}}}");
+        else if (_win)
+        {
+            // The bar's short line (MN1 Browser; MN1 Relay's window shows the stats line itself).
+            var fps = _xr ? $"Unity {_unityFps:0} fps · ページ {_pageFps:0} fps" : $"Unity {_unityFps:0} fps";
+            Win.WebEye_Status($"{{\"t\":\"mn1\",\"state\":{state},\"title\":{J(title)},\"note\":{J(_winNote ?? note)},\"button\":\"\",\"stats\":{J(stats)},\"fps\":{J(fps)}}}");
+        }
 #endif
-        Debug.Log($"[WebEye] unity {_unityFps:0.0} fps, pictures {_pageFps:0.0} fps, {mode}, lag {_lag:0.0} frames, connected {Mn1Connect.Connected}");
+        Debug.Log($"[WebEye] unity {_unityFps:0.0} fps (longest {_frameMaxShown * 1000:0} ms, {_longFramesShown} long), pictures {_pageFps:0.0} fps" +
+                  (_win ? $" (captured {_capFps:0.0}, handed on {_copyFps:0.0})" : "") + $", {mode}, lag {_lag:0.0} frames, connected {Mn1Connect.Connected}");
     }
 
     static string J(string s)
@@ -298,6 +326,7 @@ public class WebEyeHost : MonoBehaviour
 
     // ---- Windows --------------------------------------------------------------------------
 
+    readonly byte[] _pollBuffer = new byte[1024];
     IntPtr _winView;
     int _winFrames = -1;
     int _winEvents;                                  // render events sent to the plugin
@@ -308,7 +337,7 @@ public class WebEyeHost : MonoBehaviour
     {
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
         if (!_win) return;
-        var buffer = new byte[1024];
+        var buffer = _pollBuffer;
         for (var n = Win.WebEye_Poll(buffer, buffer.Length); n > 0; n = Win.WebEye_Poll(buffer, buffer.Length))
         {
             var e = Encoding.UTF8.GetString(buffer, 0, n).Split('\t');
@@ -393,6 +422,7 @@ public class WebEyeHost : MonoBehaviour
         [DllImport(Dll)] public static extern IntPtr WebEye_RenderEvent();
         [DllImport(Dll)] public static extern IntPtr WebEye_Picture(out int w, out int h, out int xr, out int frames);
         [DllImport(Dll)] public static extern int WebEye_Mark(out int ev);
+        [DllImport(Dll)] public static extern void WebEye_Stats(out int arrived, out int copied);
         [DllImport(Dll)] [return: MarshalAs(UnmanagedType.I1)]
         public static extern bool WebEye_StartRelay([MarshalAs(UnmanagedType.LPUTF8Str)] string webRoot, [MarshalAs(UnmanagedType.LPUTF8Str)] string userData, [MarshalAs(UnmanagedType.I1)] bool devtools);
         [DllImport(Dll)] public static extern void WebEye_Send([MarshalAs(UnmanagedType.LPUTF8Str)] string json, [MarshalAs(UnmanagedType.I1)] bool all);
@@ -400,6 +430,12 @@ public class WebEyeHost : MonoBehaviour
 #endif
 
     void PlaceQuads(Vector3 lb, Vector3 rb, Vector3 ru, Vector3 lu)
+    {
+        PlaceQuadsOn(lb, rb, ru, lu);
+        _lastLb = lb; _lastRb = rb; _lastLu = lu;
+    }
+
+    void PlaceQuadsOn(Vector3 lb, Vector3 rb, Vector3 ru, Vector3 lu)
     {
         var show = _tex != null && (!_win || _hasPicture);
         _left.GetComponent<MeshRenderer>().enabled = show;
@@ -430,10 +466,22 @@ public class WebEyeHost : MonoBehaviour
         Set(_right.sharedMesh, lb, rb, ru, lu, Tu(0), Tu(1), Tv(1), Tv(0));
     }
 
-    static void Set(Mesh mesh, Vector3 lb, Vector3 rb, Vector3 ru, Vector3 lu, float u0, float u1, float vTop = 0, float vBottom = 1)
+    readonly Vector3[] _verts = new Vector3[4];
+    readonly Vector2[] _uvs = new Vector2[4];
+    readonly System.Collections.Generic.Dictionary<Mesh, Vector4> _quadKey = new System.Collections.Generic.Dictionary<Mesh, Vector4>();
+    Vector3 _lastLb, _lastRb, _lastLu;
+
+    // The quads change only when the panel or the picture's shape does: then they are set again
+    // (no new arrays every frame).
+    void Set(Mesh mesh, Vector3 lb, Vector3 rb, Vector3 ru, Vector3 lu, float u0, float u1, float vTop = 0, float vBottom = 1)
     {
-        mesh.vertices = new[] { lb, lu, ru, rb };
-        mesh.uv = new[] { new Vector2(u0, vBottom), new Vector2(u0, vTop), new Vector2(u1, vTop), new Vector2(u1, vBottom) };
+        var key = new Vector4(u0, u1, vTop, vBottom);
+        if (lb == _lastLb && rb == _lastRb && lu == _lastLu && _quadKey.TryGetValue(mesh, out var had) && had == key) return;
+        _quadKey[mesh] = key;
+        _verts[0] = lb; _verts[1] = lu; _verts[2] = ru; _verts[3] = rb;
+        _uvs[0] = new Vector2(u0, vBottom); _uvs[1] = new Vector2(u0, vTop); _uvs[2] = new Vector2(u1, vTop); _uvs[3] = new Vector2(u1, vBottom);
+        mesh.SetVertices(_verts);
+        mesh.SetUVs(0, _uvs);
         mesh.RecalculateBounds();
     }
 

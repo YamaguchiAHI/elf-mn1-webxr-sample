@@ -4,9 +4,11 @@
 //    controls: the browser's bar and sheets (an app page, web/win/chrome.html) and the page.
 //  - Every page gets mn1xr.js (the same WebXR script as on Android) behind a small shim that gives
 //    it MN1Native over chrome.webview; the app's own pages also get MN1Home.
-//  - The window is captured with Windows.Graphics.Capture on Unity's own D3D11 device; on Unity's
-//    render thread the page's part of the newest frame is copied into a texture Unity shows on the
-//    panel (the whole page flat, or, in a stereo session, the canvas with both eyes).
+//  - The window is captured with Windows.Graphics.Capture on a D3D11 device of the plugin's own, on
+//    Unity's GPU: as each frame arrives the page's part of it (the whole page flat, or, in a stereo
+//    session, the canvas with both eyes) is copied into one of three textures shared with Unity's
+//    device, and on Unity's render thread the newest is copied into the texture Unity shows on the
+//    panel. Capture never uses Unity's device, so it never holds up Unity's frames.
 //  - The decisions a browser makes for safety (http, certificates, downloads, permissions, other
 //    apps) are taken here or by the bar page, which only ever loads the app's own pages.
 //
@@ -236,16 +238,38 @@ static std::atomic<int> s_frameCount{0};
 static Crop s_crop;             // the part of the captured window to show (window pixels)
 static bool s_frozen;           // a sheet covers the page: keep the last picture
 
+// The capture device (on Unity's adapter) and the three textures it shares with Unity's device.
+// A slot's keyed mutex: key 0 = the capture side may write it, key 1 = a picture for Unity.
+static ID3D11Device* s_capDevice;
+static ID3D11DeviceContext* s_capCtx;
+static std::mutex s_capLock;                   // one frame at a time on the capture side
+struct Slot
+{
+    ID3D11Texture2D* tex = nullptr;            // capture device
+    IDXGIKeyedMutex* km = nullptr;
+    HANDLE handle = nullptr;                   // its shared handle
+    UINT w = 0, h = 0;                         // its size (the window's, so any crop fits at 0,0)
+    int gen = 0;                               // a new texture, a new generation
+    int cw = 0, ch = 0, frame = 0, seq = 0;    // what it holds: the crop's size, frame number, mark
+    bool xr = false;
+    ID3D11Texture2D* utex = nullptr;           // Unity's device: the same texture, opened there
+    IDXGIKeyedMutex* ukm = nullptr;
+    int ugen = -1;
+};
+static Slot s_slots[3];
+static std::mutex s_slotLock;                  // slot metadata and s_newest
+static int s_newest = -1, s_lastWritten = -1;
+static ID3D11Texture2D* s_markStage;           // capture device: the canvas's top-left corner
+static ID3D11Texture2D* s_locStage;            // capture device: a whole frame, to search (MN1 Relay)
+static UINT s_locStageW, s_locStageH;
+static std::atomic<int> s_arrived{0}, s_copied{0};   // frames the capture gave, pictures handed on
+
 // Unity's texture: written on the render thread.
 static ID3D11Texture2D* s_out;
 static ID3D11ShaderResourceView* s_outSrv;
 static int s_outW, s_outH, s_shownFrame = -1;
 static bool s_outXr;
 static std::vector<IUnknown*> s_retired;      // old views Unity may still hold for a frame or two
-// The mark: staging copies of the canvas's top-left corner, read once the GPU has made them.
-struct MarkCopy { ID3D11Texture2D* t; int event; bool pending; };
-static MarkCopy s_mark[4];
-static int s_markAt;
 static int s_renderEvents;      // render events so far (Unity sends one a frame)
 static std::mutex s_markLock;
 static int s_seq, s_seqEvent;   // the newest mark read, and the render event that copied its picture
@@ -275,14 +299,11 @@ static HWND s_target;                           // the browser's window that sho
 static int s_findTries;
 static std::atomic<bool> s_locating{false};     // looking for the canvas in the captured window
 static int s_locW, s_locH;                      // the canvas's size, as the page gave it
-static ID3D11Texture2D* s_locStage;             // (render thread) a whole captured frame, to search
-static UINT s_locStageW, s_locStageH;
-static bool s_locPending;
-static int s_locFrame = -1;
 static std::atomic<bool> s_locRestart{false};
 
 static void StartCapture(HWND target);
 static void StopCapture();
+static void OnCaptured(ID3D11Texture2D* src);
 static void SendJson(int id, const std::string& json);
 static void RelayList();
 
@@ -954,12 +975,28 @@ static void MakeWebViews()
 
 // ---- capture ---------------------------------------------------------------------------------------
 
+// The capture's own device, on the GPU Unity renders with (textures are shared only on one GPU).
+static bool MakeCaptureDevice()
+{
+    if (s_capDevice) return true;
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    if (!s_device || FAILED(s_device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter))) return false;
+    D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                 levels, 2, D3D11_SDK_VERSION, &s_capDevice, nullptr, &s_capCtx))) return false;
+    // Windows.Graphics.Capture uses it from its own threads too.
+    ComPtr<ID3D10Multithread> mt;
+    if (SUCCEEDED(s_capDevice->QueryInterface(IID_PPV_ARGS(&mt)))) mt->SetMultithreadProtected(TRUE);
+    return true;
+}
+
 static void StartCapture(HWND target)
 {
     try
     {
         ComPtr<IDXGIDevice> dxgi;
-        if (!s_device || FAILED(s_device->QueryInterface(IID_PPV_ARGS(&dxgi)))) return;
+        if (!MakeCaptureDevice() || FAILED(s_capDevice->QueryInterface(IID_PPV_ARGS(&dxgi)))) return;
         winrt::com_ptr<::IInspectable> inspectable;
         if (FAILED(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), inspectable.put()))) return;
         auto device = inspectable.as<wgd::Direct3D11::IDirect3DDevice>();
@@ -967,19 +1004,24 @@ static void StartCapture(HWND target)
         wgc::GraphicsCaptureItem item{nullptr};
         winrt::check_hresult(interop->CreateForWindow(target, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(item)));
         auto size = item.Size();
-        auto pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(device, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, size);
+        auto pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(device, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
         pool.FrameArrived([device](wgc::Direct3D11CaptureFramePool const& p, winrt::Windows::Foundation::IInspectable const&) {
             auto frame = p.TryGetNextFrame();
             if (!frame) return;
+            s_arrived++;
             auto size = frame.ContentSize();
+            {
+                ComPtr<ID3D11Texture2D> src;
+                auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+                access->GetInterface(IID_PPV_ARGS(&src));
+                if (src) OnCaptured(src.Get());
+            }
+            frame.Close();   // back to the pool at once: the picture is copied
             std::lock_guard<std::mutex> g(s_frameLock);
-            if (s_latest) s_latest.Close();
-            s_latest = frame;
-            s_frameCount++;
             if (size.Width != s_poolSize.Width || size.Height != s_poolSize.Height)
             {
                 s_poolSize = size;
-                p.Recreate(device, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, size);
+                p.Recreate(device, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
             }
         });
         auto session = pool.CreateCaptureSession(item);
@@ -1513,6 +1555,7 @@ static void Thread(int width, int height)
 
 static void Retire(IUnknown* p) { if (p) s_retired.push_back(p); }
 
+// (Unity's render thread) Unity's texture, with mipmaps (the panel shows the page small).
 static void MakeOut(int w, int h)
 {
     // Views Unity used are let go a while later (WebEyeHost moves to the new one first).
@@ -1539,48 +1582,6 @@ static void MakeOut(int w, int h)
     s_device->CreateShaderResourceView(s_out, &v, &s_outSrv);
     s_outW = w;
     s_outH = h;
-    if (!s_mark[0].t)
-    {
-        D3D11_TEXTURE2D_DESC m{};
-        m.Width = 96;
-        m.Height = 4;
-        m.MipLevels = 1;
-        m.ArraySize = 1;
-        m.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        m.SampleDesc.Count = 1;
-        m.Usage = D3D11_USAGE_STAGING;
-        m.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        for (auto& c : s_mark) s_device->CreateTexture2D(&m, nullptr, &c.t);
-    }
-}
-
-// The page's mark in its canvas's top row: 24 cells of 4x4 pixels, white = 1, lowest bit first.
-// Copied with each new picture and read frames later, once the GPU is done (never waiting for it).
-static void CopyMark(ID3D11DeviceContext* ctx, ID3D11Texture2D* src, const Crop& c)
-{
-    if (!s_mark[0].t || c.w < 96 || c.h < 4) return;
-    MarkCopy& m = s_mark[s_markAt++ & 3];
-    D3D11_BOX box{(UINT)c.x, (UINT)c.y, 0, (UINT)(c.x + 96), (UINT)(c.y + 4), 1};
-    ctx->CopySubresourceRegion(m.t, 0, 0, 0, 0, src, 0, &box);
-    m.event = s_renderEvents;
-    m.pending = true;
-}
-
-static void ReadMarks(ID3D11DeviceContext* ctx)
-{
-    for (auto& m : s_mark)
-    {
-        if (!m.pending) continue;
-        D3D11_MAPPED_SUBRESOURCE map{};
-        if (FAILED(ctx->Map(m.t, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &map))) continue;
-        const BYTE* row = (const BYTE*)map.pData + map.RowPitch * 1;
-        int seq = 0;
-        for (int i = 0; i < 24; i++) if (row[(i * 4 + 2) * 4 + 1] > 127) seq |= 1 << i;
-        ctx->Unmap(m.t, 0);
-        m.pending = false;
-        std::lock_guard<std::mutex> g(s_markLock);
-        if (m.event >= s_seqEvent) { s_seq = seq; s_seqEvent = m.event; }
-    }
 }
 
 // MN1 Relay: where the canvas is in a captured frame of the browser's window. The page draws, in
@@ -1617,104 +1618,248 @@ static bool FindCanvas(const BYTE* p, UINT pitch, int W, int H, int cw, int ch, 
     return false;
 }
 
-// (render thread, under s_frameLock) Copies a frame to search and searches the one copied before.
-static void Locate(ID3D11DeviceContext* ctx, ID3D11Texture2D* src, int frame)
+static ID3D11Texture2D* Staging(UINT w, UINT h, DXGI_FORMAT f)
 {
-    if (s_locRestart.exchange(false)) s_locPending = false;   // (a copy from before is of no use)
-    if (s_locPending)
-    {
-        D3D11_MAPPED_SUBRESOURCE map{};
-        if (FAILED(ctx->Map(s_locStage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &map))) return;
-        int x = 0, y = 0;
-        bool found = FindCanvas((const BYTE*)map.pData, map.RowPitch, (int)s_locStageW, (int)s_locStageH, s_locW, s_locH, x, y);
-        ctx->Unmap(s_locStage, 0);
-        s_locPending = false;
-        if (found)
-        {
-            Crop c;
-            c.x = x;
-            c.y = y;
-            c.w = s_locW;
-            c.h = s_locH;
-            c.xr = true;
-            s_crop = c;
-            s_shownFrame = -1;
-            s_locating = false;
-            Run([] { OnLocated(); });
-            return;
-        }
-    }
-    if (frame == s_locFrame) return;
+    D3D11_TEXTURE2D_DESC s{};
+    s.Width = w;
+    s.Height = h;
+    s.MipLevels = 1;
+    s.ArraySize = 1;
+    s.Format = f;
+    s.SampleDesc.Count = 1;
+    s.Usage = D3D11_USAGE_STAGING;
+    s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* t = nullptr;
+    s_capDevice->CreateTexture2D(&s, nullptr, &t);
+    return t;
+}
+
+// (capture side) MN1 Relay: looks for the canvas in a whole frame of the browser's window.
+static void Locate(ID3D11Texture2D* src)
+{
+    s_locRestart = false;
     D3D11_TEXTURE2D_DESC d;
     src->GetDesc(&d);
     if (!s_locStage || s_locStageW != d.Width || s_locStageH != d.Height)
     {
         if (s_locStage) s_locStage->Release();
-        s_locStage = nullptr;
-        D3D11_TEXTURE2D_DESC s{};
-        s.Width = d.Width;
-        s.Height = d.Height;
-        s.MipLevels = 1;
-        s.ArraySize = 1;
-        s.Format = d.Format;
-        s.SampleDesc.Count = 1;
-        s.Usage = D3D11_USAGE_STAGING;
-        s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        if (FAILED(s_device->CreateTexture2D(&s, nullptr, &s_locStage))) return;
+        s_locStage = Staging(d.Width, d.Height, d.Format);
+        if (!s_locStage) return;
         s_locStageW = d.Width;
         s_locStageH = d.Height;
     }
-    ctx->CopyResource(s_locStage, src);
-    s_locPending = true;
-    s_locFrame = frame;
+    s_capCtx->CopyResource(s_locStage, src);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(s_capCtx->Map(s_locStage, 0, D3D11_MAP_READ, 0, &map))) return;   // (waits: not Unity's thread)
+    int x = 0, y = 0;
+    bool found = FindCanvas((const BYTE*)map.pData, map.RowPitch, (int)d.Width, (int)d.Height, s_locW, s_locH, x, y);
+    s_capCtx->Unmap(s_locStage, 0);
+    if (!found || s_locRestart) return;
+    {
+        std::lock_guard<std::mutex> g(s_frameLock);
+        Crop c;
+        c.x = x;
+        c.y = y;
+        c.w = s_locW;
+        c.h = s_locH;
+        c.xr = true;
+        s_crop = c;
+    }
+    s_locating = false;
+    Run([] { OnLocated(); });
+}
+
+// (capture side) A slot to write: never the newest picture (Unity may be about to take it), never
+// one Unity holds; a free one (key 0) or an older picture no one took (key 1).
+static int TakeSlot(UINT w, UINT h)
+{
+    int newest;
+    {
+        std::lock_guard<std::mutex> g(s_slotLock);
+        newest = s_newest;
+    }
+    for (int k = 1; k <= 3; k++)
+    {
+        int i = (s_lastWritten + k) % 3;
+        if (i == newest) continue;
+        Slot& s = s_slots[i];
+        if (s.tex && (s.w < w || s.h < h))
+        {
+            // Too small for the window now: a new texture (Unity opens it again by its generation).
+            if (s.km->AcquireSync(0, 0) != S_OK && s.km->AcquireSync(1, 0) != S_OK) continue;
+            s.km->ReleaseSync(0);
+            std::lock_guard<std::mutex> g(s_slotLock);
+            s.km->Release();
+            s.tex->Release();
+            s.km = nullptr;
+            s.tex = nullptr;
+            s.handle = nullptr;
+        }
+        if (!s.tex)
+        {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width = std::max(w, s.w);
+            d.Height = std::max(h, s.h);
+            d.MipLevels = 1;
+            d.ArraySize = 1;
+            d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            d.SampleDesc.Count = 1;
+            d.Usage = D3D11_USAGE_DEFAULT;
+            d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+            d.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+            ID3D11Texture2D* t = nullptr;
+            if (FAILED(s_capDevice->CreateTexture2D(&d, nullptr, &t))) return -1;
+            ComPtr<IDXGIResource> r;
+            HANDLE handle = nullptr;
+            IDXGIKeyedMutex* km = nullptr;
+            if (FAILED(t->QueryInterface(IID_PPV_ARGS(&r))) || FAILED(r->GetSharedHandle(&handle)) ||
+                FAILED(t->QueryInterface(IID_PPV_ARGS(&km))))
+            {
+                t->Release();
+                return -1;
+            }
+            std::lock_guard<std::mutex> g(s_slotLock);
+            s.tex = t;
+            s.km = km;
+            s.handle = handle;
+            s.w = d.Width;
+            s.h = d.Height;
+            s.gen++;
+        }
+        if (s.km->AcquireSync(0, 0) == S_OK || s.km->AcquireSync(1, 0) == S_OK) return i;
+    }
+    return -1;
+}
+
+// (capture side, a thread of Windows.Graphics.Capture) A new frame of the window.
+static void OnCaptured(ID3D11Texture2D* src)
+{
+    std::lock_guard<std::mutex> capture(s_capLock);
+    if (!s_capCtx) return;
+    if (s_locating)
+    {
+        // A search takes a few ms: every third frame is plenty.
+        static int n;
+        if (n++ % 3 == 0) Locate(src);
+        return;
+    }
+    Crop c;
+    bool frozen;
+    {
+        std::lock_guard<std::mutex> g(s_frameLock);
+        c = s_crop;
+        frozen = s_frozen;
+    }
+    if (frozen) return;
+    D3D11_TEXTURE2D_DESC d;
+    src->GetDesc(&d);
+    c.x = std::max(0, c.x);
+    c.y = std::max(0, c.y);
+    c.w = std::min<int>(c.w, (int)d.Width - c.x);
+    c.h = std::min<int>(c.h, (int)d.Height - c.y);
+    if (c.w <= 0 || c.h <= 0) return;
+    int i = TakeSlot(d.Width, d.Height);
+    if (i < 0) return;   // (Unity holds them all: this frame is left out)
+    Slot& s = s_slots[i];
+    D3D11_BOX box{(UINT)c.x, (UINT)c.y, 0, (UINT)(c.x + c.w), (UINT)(c.y + c.h), 1};
+    s_capCtx->CopySubresourceRegion(s.tex, 0, 0, 0, 0, src, 0, &box);
+    // The page's mark in its canvas's top row: 24 cells of 4x4 pixels, white = 1, lowest bit first.
+    int seq = 0;
+    if (c.xr && c.w >= 96 && c.h >= 4)
+    {
+        if (!s_markStage) s_markStage = Staging(96, 4, DXGI_FORMAT_B8G8R8A8_UNORM);
+        D3D11_BOX mbox{(UINT)c.x, (UINT)c.y, 0, (UINT)(c.x + 96), (UINT)(c.y + 4), 1};
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if (s_markStage)
+        {
+            s_capCtx->CopySubresourceRegion(s_markStage, 0, 0, 0, 0, src, 0, &mbox);
+            if (SUCCEEDED(s_capCtx->Map(s_markStage, 0, D3D11_MAP_READ, 0, &map)))
+            {
+                const BYTE* row = (const BYTE*)map.pData + map.RowPitch * 1;
+                for (int b = 0; b < 24; b++) if (row[(b * 4 + 2) * 4 + 1] > 127) seq |= 1 << b;
+                s_capCtx->Unmap(s_markStage, 0);
+            }
+        }
+    }
+    s_capCtx->Flush();
+    {
+        std::lock_guard<std::mutex> g(s_slotLock);
+        s.cw = c.w;
+        s.ch = c.h;
+        s.xr = c.xr;
+        s.seq = seq;
+        s.frame = ++s_frameCount;
+        s.km->ReleaseSync(1);
+        s_newest = i;
+        s_lastWritten = i;
+    }
+    s_copied++;
 }
 
 static void UNITY_INTERFACE_API OnRenderEvent(int)
 {
     if (!s_device) return;
     s_renderEvents++;
+    int i;
+    HANDLE handle;
+    int gen;
     {
-        ComPtr<ID3D11DeviceContext> ctx;
-        s_device->GetImmediateContext(&ctx);
-        ReadMarks(ctx.Get());
+        std::lock_guard<std::mutex> g(s_slotLock);
+        i = s_newest;
+        if (i < 0 || s_slots[i].frame == s_shownFrame) return;
+        handle = s_slots[i].handle;
+        gen = s_slots[i].gen;
     }
-    Crop c;
-    ComPtr<ID3D11Texture2D> src;
-    int frame;
+    Slot& s = s_slots[i];
+    if (s.ugen != gen)
     {
-        std::lock_guard<std::mutex> g(s_frameLock);
-        frame = s_frameCount;
-        if (!s_latest || s_frozen) return;
-        if (!s_locating && frame == s_shownFrame) return;
-        c = s_crop;
-        auto access = s_latest.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
-        access->GetInterface(IID_PPV_ARGS(&src));
-        if (!src) return;
-        if (s_locating)
+        Retire(s.ukm);
+        Retire(s.utex);
+        s.ukm = nullptr;
+        s.utex = nullptr;
+        s.ugen = -1;
+        if (!handle || FAILED(s_device->OpenSharedResource(handle, IID_PPV_ARGS(&s.utex)))) return;
+        if (FAILED(s.utex->QueryInterface(IID_PPV_ARGS(&s.ukm)))) return;
+        s.ugen = gen;
+    }
+    if (s.ukm->AcquireSync(1, 0) != S_OK) return;   // (taken back for a newer frame meanwhile)
+    int cw, ch, frame, seq;
+    bool xr;
+    {
+        std::lock_guard<std::mutex> g(s_slotLock);
+        cw = s.cw;
+        ch = s.ch;
+        frame = s.frame;
+        seq = s.seq;
+        xr = s.xr;
+    }
+    ComPtr<ID3D11DeviceContext> ctx;
+    s_device->GetImmediateContext(&ctx);
+    std::lock_guard<std::mutex> g(s_frameLock);
+    if (!s_out || s_outW != cw || s_outH != ch) MakeOut(cw, ch);
+    if (s_out)
+    {
+        D3D11_BOX box{0, 0, 0, (UINT)cw, (UINT)ch, 1};
+        ctx->CopySubresourceRegion(s_out, 0, 0, 0, 0, s.utex, 0, &box);
+        // In a session the page's mark (the lag counter, 4 rows of black and white cells) is in the
+        // top rows: covered with the 8 rows below it, so that no smaller mip level (the ELF-MN1
+        // shows the picture smaller than it is) blends the cells into the page's top edge.
+        if (xr && ch > 32)
         {
-            ComPtr<ID3D11DeviceContext> ctx;
-            s_device->GetImmediateContext(&ctx);
-            Locate(ctx.Get(), src.Get(), frame);
-            return;
+            D3D11_BOX below{0, 8, 0, (UINT)cw, 16, 1};
+            ctx->CopySubresourceRegion(s_out, 0, 0, 0, 0, s.utex, 0, &below);
         }
-        D3D11_TEXTURE2D_DESC d;
-        src->GetDesc(&d);
-        // Keep inside the frame.
-        c.x = std::max(0, c.x);
-        c.y = std::max(0, c.y);
-        c.w = std::min<int>(c.w, (int)d.Width - c.x);
-        c.h = std::min<int>(c.h, (int)d.Height - c.y);
-        if (c.w <= 0 || c.h <= 0) return;
-        ComPtr<ID3D11DeviceContext> ctx;
-        s_device->GetImmediateContext(&ctx);
-        if (!s_out || s_outW != c.w || s_outH != c.h) MakeOut(c.w, c.h);
-        if (!s_out) return;
-        D3D11_BOX box{(UINT)c.x, (UINT)c.y, 0, (UINT)(c.x + c.w), (UINT)(c.y + c.h), 1};
-        ctx->CopySubresourceRegion(s_out, 0, 0, 0, 0, src.Get(), 0, &box);
-        if (c.xr) CopyMark(ctx.Get(), src.Get(), c);
-        s_shownFrame = frame;
-        s_outXr = c.xr;
-        ctx->GenerateMips(s_outSrv);
+    }
+    s.ukm->ReleaseSync(0);
+    if (!s_out) return;
+    ctx->GenerateMips(s_outSrv);
+    s_shownFrame = frame;
+    s_outXr = xr;
+    if (xr && seq)
+    {
+        std::lock_guard<std::mutex> m(s_markLock);
+        s_seq = seq;
+        s_seqEvent = s_renderEvents;
     }
 }
 
@@ -1723,10 +1868,7 @@ static void UNITY_INTERFACE_API OnGraphicsDeviceEvent(UnityGfxDeviceEventType ty
     if (type == kUnityGfxDeviceEventInitialize)
     {
         auto* d3d = s_unity->Get<IUnityGraphicsD3D11>();
-        s_device = d3d ? d3d->GetDevice() : nullptr;
-        // Capture uses the device from its own threads.
-        ComPtr<ID3D10Multithread> mt;
-        if (s_device && SUCCEEDED(s_device->QueryInterface(IID_PPV_ARGS(&mt)))) mt->SetMultithreadProtected(TRUE);
+        s_device = d3d ? d3d->GetDevice() : nullptr;   // (only Unity's render thread uses it)
     }
     else if (type == kUnityGfxDeviceEventShutdown)
     {
@@ -1844,6 +1986,13 @@ UNITY_INTERFACE_EXPORT void* WebEye_Picture(int* w, int* h, int* xr, int* frames
     // MN1 Relay shows nothing outside a session (or before the canvas is found).
     if (s_relay && s_crop.w == 0) return nullptr;
     return s_outSrv;
+}
+
+// Window frames captured and pictures handed on, counted from the start.
+UNITY_INTERFACE_EXPORT void WebEye_Stats(int* arrived, int* copied)
+{
+    *arrived = s_arrived;
+    *copied = s_copied;
 }
 
 // The newest mark read (0: none since the last call) and the render event (counted from 1) whose

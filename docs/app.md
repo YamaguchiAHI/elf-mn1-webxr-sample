@@ -148,7 +148,7 @@ Windows 版は、Android 版と同じ Unity プロジェクトを Windows 向け
 
 遅延は Android 版と同じ方法で測定しており、動作確認環境の PC では約 5 フレームでした。これは、ページがブラウザ内で 60 fps で描画されていても、キャプチャで届く画像が毎秒 35〜43 枚にとどまるためです。測定値は [UnityApp/README.md](../UnityApp/README.md#動作確認環境) にまとめています。
 
-フレームレートと遅延は、アドレスバーの右にある ELF-MN1 のボタンで確認できます。ELF-MN1 への接続はアプリの起動時にソニーのプラグインが行うため、Windows 版には再接続のボタンはありません。
+ELF-MN1 に接続しているあいだは、アドレスバーの右に Unity のフレームレートが表示され、立体表示中はページの画像のフレームレートも並びます。遅延などの詳しい値は、その右にある ELF-MN1 のボタンで確認できます。ELF-MN1 への接続はアプリの起動時にソニーのプラグインが行うため、Windows 版には再接続のボタンはありません。
 
 ### Windows 版のページとの通信
 
@@ -267,6 +267,7 @@ UnityApp/
                                    MN1 Relay のウィンドウ（relay.html）
     WebEye/WebEyeHost.cs           ページの画像を ELF-MN1 に表示する
     WebEye/FramePacing.cs          Windows 版で、Unity の描画を 60 fps に合わせる
+    WebEye/SrdWatchOffMain.cs      Windows 版で、ELF-MN1 の台数を調べるプラグインの処理をメインスレッドの外で動かす
     Shared/Scripts/                ELF-MN1 との接続
     Editor/WebEyeBuild.cs          シーンの作成とビルド
   Native/WebEyeWin/                Windows 版のブラウザと MN1 Relay（C++）
