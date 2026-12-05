@@ -22,7 +22,7 @@
 </head>
 <body>
 <h1>ELF-MN1 WebGL サンプル</h1>
-<p>標準の WebXR API と WebGL2 だけで書いた、いちばん小さい例です。ELF-MN1 の上に、実寸の立方体（一辺 2 cm）がパネルから 2 cm 浮いて見えます。白い枠はパネルの縁です。VR ヘッドセットでは、同じものが 3 倍の大きさで目の前に浮かびます。</p>
+<p>標準の WebXR API と WebGL2 だけで書いた、いちばん小さい例です。ELF-MN1 の上に、実寸の立方体（一辺 2 cm）がパネルから 2 cm 浮いて見えます。VR ヘッドセットでは、同じものが 3 倍の大きさで目の前に浮かびます。</p>
 <p><button id="enter" disabled>確認中…</button><button id="headset" hidden>VR ヘッドセットで表示</button></p>
 <p class="note" id="info"></p>
 <p class="note" id="msg"></p>
@@ -68,12 +68,12 @@ const vs = `#version 300 es
 in vec3 p; in vec3 n; in vec3 c; uniform mat4 VP, M; out vec3 vc; out vec3 vn;
 void main(){ vc = c; vn = normalize(mat3(M) * n); gl_Position = VP * M * vec4(p, 1.0); }`;
 const fs = `#version 300 es
-precision highp float; in vec3 vc; in vec3 vn; uniform float lit; out vec4 o;
-void main(){ float l = mix(1.0, 0.45 + 0.55 * max(dot(normalize(vn), normalize(vec3(0.3, 1.0, 0.5))), 0.0), lit); o = vec4(vc * l, 1.0); }`;
+precision highp float; in vec3 vc; in vec3 vn; out vec4 o;
+void main(){ float l = 0.45 + 0.55 * max(dot(normalize(vn), normalize(vec3(0.3, 1.0, 0.5))), 0.0); o = vec4(vc * l, 1.0); }`;
 function sh(t, s) { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; }
 const prog = gl.createProgram();
 gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog);
-const U = { VP: gl.getUniformLocation(prog, 'VP'), M: gl.getUniformLocation(prog, 'M'), lit: gl.getUniformLocation(prog, 'lit') };
+const U = { VP: gl.getUniformLocation(prog, 'VP'), M: gl.getUniformLocation(prog, 'M') };
 function mesh(d) {
   const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
   const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(d), gl.STATIC_DRAW);
@@ -89,18 +89,6 @@ for (const [nr, col] of [[[1, 0, 0], [0.95, 0.35, 0.3]], [[-1, 0, 0], [0.3, 0.8,
   for (const i of [0, 1, 2, 0, 2, 3]) cubeData.push(...q[i], ...nr, ...col);
 }
 const cube = mesh(cubeData);
-let lines = null, linesFor = '';
-function panelLines(p) {
-  const key = p.width + ',' + p.height + ',' + p.tilt;
-  if (key === linesFor) return lines;
-  linesFor = key;
-  const t = p.tilt * Math.PI / 180, up = [0, Math.cos(t), -Math.sin(t)], W = p.width, H = p.height, d = [];
-  const at = (x, y) => [x * W, up[1] * y * H, up[2] * y * H];
-  const line = (a, b, col) => d.push(...a, 0, 0, 1, ...col, ...b, 0, 0, 1, ...col);
-  for (let i = 0; i <= 6; i++) { const c = i % 6 ? [0.25, 0.4, 0.6] : [1, 1, 1]; line(at(i / 6 - 0.5, -0.5), at(i / 6 - 0.5, 0.5), c); }
-  for (let i = 0; i <= 12; i++) { const c = i % 12 ? [0.25, 0.4, 0.6] : [1, 1, 1]; line(at(-0.5, i / 12 - 0.5), at(0.5, i / 12 - 0.5), c); }
-  return (lines = mesh(d));
-}
 function model(pos, size, a) {
   const c = Math.cos(a) * size, s = Math.sin(a) * size;
   return new Float32Array([c, 0, -s, 0, 0, size, 0, 0, s, 0, c, 0, pos[0], pos[1], pos[2], 1]);
@@ -150,15 +138,12 @@ async function start(xr, onHeadset) {
       const vp = layer.getViewport(view);
       gl.viewport(vp.x, vp.y, vp.width, vp.height);
       gl.uniformMatrix4fv(U.VP, false, m4(m4(view.projectionMatrix, view.transform.inverse.matrix), W));
-      gl.uniform1f(U.lit, 0);
-      gl.uniformMatrix4fv(U.M, false, model([0, 0, 0], 1, 0));
-      const pl = panelLines(p); gl.bindVertexArray(pl.vao); gl.drawArrays(gl.LINES, 0, pl.count);
-      gl.uniform1f(U.lit, 1);
+      // No lines on the panel itself: on the ELF-MN1 thin lines there flicker.
       gl.bindVertexArray(cube.vao);
-      // a 2 cm cube 2 cm in front of the panel's centre, smaller ones on the panel and behind it
+      // a 2 cm cube 2 cm in front of the panel's centre, smaller ones on the panel and just behind it
       gl.uniformMatrix4fv(U.M, false, model(normal.map(v => v * 0.02), 0.01, t * 0.0008));
       gl.drawArrays(gl.TRIANGLES, 0, cube.count);
-      for (const [x, y, z] of [[-0.022, -0.045, 0.004], [0.022, -0.045, 0.004], [-0.022, 0.045, -0.02], [0.022, 0.045, -0.02]]) {
+      for (const [x, y, z] of [[-0.022, -0.045, 0.004], [0.022, -0.045, 0.004], [-0.022, 0.045, -0.008], [0.022, 0.045, -0.008]]) {
         const pos = [x, up[1] * y + normal[1] * z, up[2] * y + normal[2] * z];
         gl.uniformMatrix4fv(U.M, false, model(pos, 0.004, -t * 0.0012));
         gl.drawArrays(gl.TRIANGLES, 0, cube.count);

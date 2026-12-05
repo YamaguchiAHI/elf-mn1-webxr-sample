@@ -50,6 +50,7 @@ public class WebEyeHost : MonoBehaviour
     float _secondStart, _pageFps, _unityFps, _lag, _lagSum;
 
     bool Running => _web != null || _win;
+    static readonly bool _keepPreview = HasArg("-mn1-preview");   // for development: Sony's preview window stays
 
     void Start()
     {
@@ -501,6 +502,7 @@ public class WebEyeHost : MonoBehaviour
     {
         Mn1Connect.Watch(this);
         ApplyBrightness();
+        if (_win && !_keepPreview) OneWindow.Keep();   // Windows: the browser's window is the only one on the PC
     }
 
     // For development: started with the intent extra mn1_brightness (adb shell am start ...

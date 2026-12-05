@@ -73,12 +73,9 @@ const W = 0.068, H = 0.136;   // ELF-MN1's panel, replaced by MN1.panel once kno
 const outline = new THREE.LineSegments(
   new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1)),
   new THREE.LineBasicMaterial({ color: 0xffffff }));
-const grid = new THREE.GridHelper(1, 8, 0x3c5a80, 0x26374f);
-grid.rotation.x = Math.PI / 2;
-panelFrame.add(outline, grid);
+panelFrame.add(outline);
 function sizePanel(w, h) {
   outline.scale.set(w, h, 1);
-  grid.scale.set(w, 1, h);
 }
 sizePanel(W, H);
 
@@ -102,11 +99,12 @@ const beads = colors.map((c, i) => {
   return m;
 });
 
-// Two cubes behind the panel: the display shows depth both ways.
+// Two cubes just behind the panel (their fronts 2 mm in): the display shows depth both ways, and
+// further in the two eyes' views drift apart more than is easy to see as one.
 for (const [x, y] of [[-0.018, -0.042], [0.018, -0.042]]) {
   const cube = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.012),
     new THREE.MeshStandardMaterial({ color: 0xe8eaed, roughness: 0.6 }));
-  cube.position.set(x, y, -0.02);
+  cube.position.set(x, y, -0.008);
   cube.userData.spin = x > 0 ? 1 : -1;
   panelFrame.add(cube);
 }
@@ -142,7 +140,9 @@ function resize() {
   }
 }
 // In a session three.js gives this camera the eyes' place and projection; afterwards it is put back.
-renderer.xr.addEventListener('sessionend', () => { forHeadset(false); placeCamera(); });
+// The panel's outline is for the preview only: on the ELF-MN1 a thin line on its very edge flickers.
+renderer.xr.addEventListener('sessionstart', () => { outline.visible = false; });
+renderer.xr.addEventListener('sessionend', () => { outline.visible = true; forHeadset(false); placeCamera(); });
 
 renderer.setAnimationLoop(t => {
   if (!renderer.xr.isPresenting) resize();
