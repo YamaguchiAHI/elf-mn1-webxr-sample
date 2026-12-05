@@ -13,6 +13,8 @@
   .note { opacity: .7; font-size: 14px; }
   canvas { display: none; }
 </style>
+<!-- WebXR for the ELF-MN1 in ordinary browsers with MN1 Relay (MN1 Browser has its own copy) -->
+<script src="../mn1xr.js"></script>
 </head>
 <body>
 <h1>ELF-MN1 WebGL サンプル</h1>
@@ -20,7 +22,7 @@
 <p><button id="enter" disabled>確認中…</button></p>
 <p class="note" id="info"></p>
 <p class="note" id="msg"></p>
-<p class="note">MN1 Browser アプリで開いてください。立体表示を始めると、このサイトに目の位置を送ってよいか、アプリが確認します。</p>
+<p class="note">MN1 Browser アプリで開くか、PC で MN1 Relay を起動してからブラウザで開いてください。立体表示を始めると、このサイトに目の位置を送ってよいか、アプリが確認します。</p>
 <canvas id="c"></canvas>
 <script>
 // A site made for the ELF-MN1: the world is real size (metres), its origin the panel's centre,
@@ -31,10 +33,14 @@ const gl = canvas.getContext('webgl2', { antialias: true });
 
 function ready() {
   if (!window.MN1 || !navigator.xr) { enter.textContent = 'MN1 Browser アプリで開いてください'; return; }
-  navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+  // (with MN1 Relay, again when it starts or stops)
+  const check = () => navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+    if (MN1.inSession) return;
     enter.disabled = !ok;
-    enter.textContent = ok ? 'ELF-MN1 で立体表示' : '立体表示できません';
+    enter.textContent = ok ? 'ELF-MN1 で立体表示' : MN1.via === 'relay' ? 'MN1 Relay を起動してください' : '立体表示できません';
   });
+  check();
+  navigator.xr.addEventListener('devicechange', check);
   // the polyfill's session ends by its own button, the back key (Android), Esc (Windows), or leaving the page
   setInterval(() => {
     const p = MN1.panel;
@@ -91,6 +97,7 @@ function m4(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) 
 // Why a session did not start, for the user.
 function whyNot(e) {
   if (e.name === 'NotAllowedError') return '立体表示が許可されませんでした。';
+  if (window.MN1 && MN1.via === 'relay' && !MN1.panel) return 'MN1 Relay が起動していないか、ELF-MN1 が PC に接続されていません。';
   if (window.MN1 && !MN1.panel) return 'ELF-MN1 が接続されていません。アプリの ELF-MN1 ボタンで接続を確かめてください。';
   return '立体表示を始められませんでした（' + e.message + '）';
 }

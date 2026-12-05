@@ -1,6 +1,6 @@
 # MN1 Browser（Unity プロジェクト）
 
-MN1 Browser の Unity プロジェクトで、同じプロジェクトから Android 版と Windows 版をビルドします。仕組みは [MN1 Browser の仕組み](../docs/app.md) で説明しています。
+MN1 Browser の Unity プロジェクトで、同じプロジェクトから Android 版と Windows 版、それに Windows で普通のブラウザと組み合わせて使う中継アプリ MN1 Relay をビルドします。仕組みは [MN1 Browser の仕組み](../docs/app.md) で説明しています。
 
 ## 必要なもの
 
@@ -9,8 +9,8 @@ MN1 Browser の Unity プロジェクトで、同じプロジェクトから And
 | Unity 6000.3（Android 版には Android Build Support が必要） | 6000.3.27f1 で確認しています。 |
 | Spatial Reality Display Plugin for Unity 3.0.0 | このリポジトリには含まれていないため、ソニーの[開発者サイト](https://xyn.sony.net/ja/developer/spatial-reality-display-mini)から入手します。 |
 | Android 9 以降の端末（Android 版） | USB で ELF-MN1 に接続できる端末。 |
-| Windows 11 の PC（Windows 版） | ELF-MN1 を接続でき、ソニーの Spatial Reality Display Settings をインストールした PC。 |
-| Visual Studio の「C++ によるデスクトップ開発」 | Windows 版のプラグイン `WebEyeWin.dll` を作り直す場合だけ必要です。ビルド済みの DLL がリポジトリに入っています。 |
+| Windows 11 の PC（Windows 版と MN1 Relay） | ELF-MN1 を接続でき、ソニーの Spatial Reality Display Settings をインストールした PC。 |
+| Visual Studio の「C++ によるデスクトップ開発」 | Windows 版と MN1 Relay が使うプラグイン `WebEyeWin.dll` を作り直す場合だけ必要です。ビルド済みの DLL がリポジトリに入っています。 |
 
 ## プロジェクトを開く
 
@@ -83,6 +83,28 @@ ELF-MN1 を PC に接続してから `MN1Browser.exe` を起動すると、ソ�
 
 開発ビルドではブラウザのウィンドウで DevTools を使えます。環境変数 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` に `--remote-debugging-port=9222` を指定して起動すると、Chrome DevTools Protocol でページを操作できるので、テストの自動化に使えます。
 
+## MN1 Relay をビルドする
+
+メニューの「MN1 Browser > Build Windows (MN1 Relay)」で `Build/WindowsRelay/MN1Relay.exe` を作成します。MN1 Relay は MN1 Browser と同じシーンとプラグインを使い、スクリプトのシンボル `MN1_RELAY` を付けてビルドすると中継アプリとして動きます。製品名とアプリの ID はビルドのあいだだけ MN1 Relay のものに切り替え、ビルドが終わると MN1 Browser のものに戻します。
+
+コマンドラインからビルドする場合は、次のコマンドを使います。
+
+```
+Unity.exe -batchmode -quit -projectPath . -buildTarget Win64 -executeMethod WebEyeBuild.BuildWindowsRelay -logFile build.log
+```
+
+開発中は `MN1Browser.exe` やエディターで再生したアプリに `-relay` を付けて起動しても MN1 Relay として動きます。
+
+ビルドのたびに、アプリの `Assets/StreamingAssets/mn1/mn1xr.js` が `../WebSamples/mn1xr.js` にコピーされます。サイトのサンプルはこのコピーを読み込むので、`mn1xr.js` を変更するときはアプリの側のファイルを変更してください。
+
+## MN1 Relay で動かす
+
+ELF-MN1 を PC に接続してから `MN1Relay.exe` を起動すると、PC のメインの画面の右側に MN1 Relay のウィンドウが開き、ELF-MN1 の接続の状態、つながっているページ、立体表示しているサイトが表示されます。立体表示していないあいだ、ELF-MN1 には何も表示されません。
+
+ELF-MN1 向けのサイトを Chrome などのブラウザで開き、ページの立体表示のボタンを押すと、MN1 Relay のウィンドウが前に出て、そのサイトに目の位置を送ってよいかを確認します。許可すると、ブラウザのウィンドウの中のキャンバスが ELF-MN1 に表示されます。立体表示のあいだはブラウザのウィンドウを最小化したり、ほかのウィンドウで覆ったりしないでください。
+
+MN1 Relay は `127.0.0.1:48761` で接続を待ちます。ほかのアプリがこのポートを使っていると起動時にエラーが表示されます。起動オプションは Windows 版と同じで、`-url` だけは使いません。
+
 ## 動作を確認した環境
 
 ### Android 版
@@ -105,25 +127,31 @@ AYANEO Pocket DMG にはカメラがないため QR コードは画像から読�
 
 長時間動かすと端末が熱くなります。
 
-### Windows 版
+### Windows 版と MN1 Relay
 
 | 項目 | 内容 |
 |---|---|
-| PC | Windows 11 |
+| PC | Windows 11、GPU は AMD Radeon RX 6800S と内蔵 GPU（画面の表示は内蔵 GPU）、表示倍率 200% |
 | Spatial Reality Display Settings | 3.0.0 |
 | Unity | 6000.3.27f1 |
 | Spatial Reality Display Plugin for Unity | 3.0.0 |
+| ブラウザ（MN1 Relay） | Google Chrome 158 |
 
-この環境での測定値は次のとおりです。
+この環境で three.js のサンプルを立体表示したときの測定値は次のとおりです。
 
-| 項目 | 測定値 |
-|---|---|
-| Unity の描画 | 毎秒 約 60 フレーム |
-| 立体表示（キャンバス 894 × 894 ピクセル） | 遅延 約 2 フレーム |
+| 項目 | MN1 Browser（Windows 版） | MN1 Relay と Chrome |
+|---|---|---|
+| Unity の描画 | 毎秒 約 60 フレーム | 毎秒 50〜60 フレーム |
+| キャンバスの大きさ | 894 × 894 ピクセル | 1014 × 1014 ピクセル（Chrome のウィンドウの大きさで変わる） |
+| 取り込んだ画像 | 毎秒 35〜43 枚 | 毎秒 30〜40 枚 |
+| 遅延 | 約 5 フレーム | 5〜7 フレーム |
+
+ページ自体はブラウザの中で毎秒 60 フレームで描画されていますが、取り込みで届く画像は毎秒 30〜40 枚でした。この PC では GPU が 2 つあり、ブラウザと Unity が描画に使う GPU と画面を表示する GPU が異なるため、その間のコピーが影響していると考えられます。
 
 ## 開発時の注意
 
 - Unity 6 の Android アプリは `enableOnBackInvokedCallback="true"` で作成されます。Android 13 以降では戻る操作がキーイベントとして届かないため、`OnBackInvokedCallback` で受け取っています。
 - Unity のアクティビティはハードウェアアクセラレーションが無効なので、WebView はその上に重ねた、ハードウェアアクセラレーションが有効な全画面のダイアログに置いています。
 - Windows では Unity の `targetFrameRate` による 60 フレームの上限が安定しないため、`FramePacing.cs` が 1/60 秒ごとの締め切りに合わせてフレームを待ちます。
-- Windows 版はブラウザのウィンドウの画像を Windows.Graphics.Capture で取り込みます。PC の画面がロックされている間は Windows がウィンドウの画像をほとんど更新しないため、ELF-MN1 の画像もほとんど更新されません。
+- Windows 版と MN1 Relay はブラウザのウィンドウの画像を Windows.Graphics.Capture で取り込みます。PC の画面がロックされている間は Windows がウィンドウの画像をほとんど更新しないため、ELF-MN1 の画像もほとんど更新されません。
+- `-webeye-shots` を付けると 2 秒ごとに画像を PNG で保存するため、そのたびに Unity の描画が止まり、毎秒のフレーム数が下がります。速さを測るときは付けないでください。

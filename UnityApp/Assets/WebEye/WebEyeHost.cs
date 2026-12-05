@@ -21,6 +21,11 @@ using UnityEngine;
 //    Sony's plugin tracks the eyes and where the panel's corners are; outside one, only the panel.
 // In a session the page writes, in its canvas's top pixel row, the number of the eye places it
 // drew from; the lag is read back from there (frames from sending the places to having the picture).
+//
+// MN1 Relay (built with the MN1_RELAY define, or started with -relay) is the same app without a
+// browser of its own, for pages opened in an ordinary browser on the PC: they reach it over a
+// WebSocket (WebEyeWin.dll), and in a session the browser's window is captured. The ELF-MN1 shows
+// nothing outside a session.
 public class WebEyeHost : MonoBehaviour
 {
     const int LeftLayer = 30, RightLayer = 31;
@@ -28,7 +33,9 @@ public class WebEyeHost : MonoBehaviour
 
     SRDManagerBase _manager;
     AndroidJavaObject _web;
-    bool _win;                            // the Windows browser runs
+    bool _win;                            // the Windows browser (or MN1 Relay) runs
+    bool _relay;                          // MN1 Relay
+    bool _hasPicture;
     Texture2D _tex;
     Material _mat;
     MeshFilter _left, _right;
@@ -67,8 +74,21 @@ public class WebEyeHost : MonoBehaviour
         }
 #elif UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
         var profile = Path.Combine(Application.persistentDataPath, "WebView2");
-        _win = Win.WebEye_Start(_home, Application.streamingAssetsPath.Replace('/', '\\'), profile.Replace('/', '\\'), Debug.isDebugBuild);
-        if (!_win) Debug.LogError("[WebEye] the Windows browser did not start (StreamingAssets/mn1 missing?)");
+#if MN1_RELAY
+        _relay = true;
+#else
+        _relay = HasArg("-relay");
+#endif
+        if (_relay)
+        {
+            _win = Win.WebEye_StartRelay(Application.streamingAssetsPath.Replace('/', '\\'), profile.Replace('/', '\\'), Debug.isDebugBuild);
+            if (!_win) Debug.LogError("[WebEye] MN1 Relay did not start (StreamingAssets/web/win/relay.html missing?)");
+        }
+        else
+        {
+            _win = Win.WebEye_Start(_home, Application.streamingAssetsPath.Replace('/', '\\'), profile.Replace('/', '\\'), Debug.isDebugBuild);
+            if (!_win) Debug.LogError("[WebEye] the Windows browser did not start (StreamingAssets/mn1 missing?)");
+        }
 #endif
     }
 
@@ -141,7 +161,11 @@ public class WebEyeHost : MonoBehaviour
             _rightCam.cullingMask = (_rightCam.cullingMask | (1 << RightLayer)) & ~(1 << LeftLayer);
             // The eyes only in a session; outside one, now and then, the panel (for MN1.panel).
             if (_xr) SendPose(lb, rb, lu);
-            else if (_frames % 15 == 0) Js($"window.__mn1panel&&__mn1panel({V(lb)},{V(rb)},{V(lu)})");
+            else if (_frames % 15 == 0)
+            {
+                if (_relay) Relay($"{{\"t\":\"panel\",\"lb\":{V(lb)},\"rb\":{V(rb)},\"lu\":{V(lu)}}}", true);
+                else Js($"window.__mn1panel&&__mn1panel({V(lb)},{V(rb)},{V(lu)})");
+            }
         }
         if (_win) TakePictureWindows();
         else
@@ -161,6 +185,14 @@ public class WebEyeHost : MonoBehaviour
 #endif
     }
 
+    // MN1 Relay: a JSON message for the page in the session, or (all) for every page.
+    void Relay(string json, bool all)
+    {
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        if (_win) Win.WebEye_Send(json, all);
+#endif
+    }
+
     void Measure()
     {
         if (Time.unscaledTime - _secondStart < 1f) return;
@@ -173,7 +205,7 @@ public class WebEyeHost : MonoBehaviour
         _lag = _lagCount > 0 ? _lagSum / _lagCount : 0;
         _lagSum = 0;
         _lagCount = 0;
-        var mode = _xr ? $"立体 {_picW}x{_picH}" : "平面";
+        var mode = _xr ? $"立体 {_picW}x{_picH}" : _relay ? "待機中" : "平面";
         var state = Mn1Connect.Busy ? 1 : Mn1Connect.Connected ? 2 : 0;
         var title = state == 1 ? "ELF-MN1 に接続しています…" : state == 2 ? "ELF-MN1 に接続しています" : "ELF-MN1 は接続されていません";
         var note = state == 2 ? "" : Mn1Connect.Note;
@@ -207,7 +239,8 @@ public class WebEyeHost : MonoBehaviour
         _sentFrame[_seq & 4095] = _frames;
         var l = _leftCam.transform.position;
         var r = _rightCam.transform.position;
-        Js($"window.__mn1&&__mn1({_seq},{V(l)},{V(r)},{V(lb)},{V(rb)},{V(lu)})");
+        if (_relay) Relay($"{{\"t\":\"pose\",\"seq\":{_seq},\"l\":{V(l)},\"r\":{V(r)},\"lb\":{V(lb)},\"rb\":{V(rb)},\"lu\":{V(lu)}}}", false);
+        else Js($"window.__mn1&&__mn1({_seq},{V(l)},{V(r)},{V(lb)},{V(rb)},{V(lu)})");
     }
 
     unsafe void TakePicture()
@@ -311,7 +344,9 @@ public class WebEyeHost : MonoBehaviour
     {
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
         var view = Win.WebEye_Picture(out var w, out var h, out var xr, out var frames);
-        if (view == IntPtr.Zero || w <= 0 || h <= 0) return;
+        // (MN1 Relay: none outside a session)
+        _hasPicture = view != IntPtr.Zero && w > 0 && h > 0;
+        if (!_hasPicture) return;
         if (_tex == null || _tex.width != w || _tex.height != h)
         {
             if (_tex != null) Destroy(_tex);
@@ -357,12 +392,18 @@ public class WebEyeHost : MonoBehaviour
         [DllImport(Dll)] public static extern IntPtr WebEye_RenderEvent();
         [DllImport(Dll)] public static extern IntPtr WebEye_Picture(out int w, out int h, out int xr, out int frames);
         [DllImport(Dll)] public static extern int WebEye_Mark(out int ev);
+        [DllImport(Dll)] [return: MarshalAs(UnmanagedType.I1)]
+        public static extern bool WebEye_StartRelay([MarshalAs(UnmanagedType.LPUTF8Str)] string webRoot, [MarshalAs(UnmanagedType.LPUTF8Str)] string userData, [MarshalAs(UnmanagedType.I1)] bool devtools);
+        [DllImport(Dll)] public static extern void WebEye_Send([MarshalAs(UnmanagedType.LPUTF8Str)] string json, [MarshalAs(UnmanagedType.I1)] bool all);
     }
 #endif
 
     void PlaceQuads(Vector3 lb, Vector3 rb, Vector3 ru, Vector3 lu)
     {
-        if (_tex == null) return;
+        var show = _tex != null && (!_win || _hasPicture);
+        _left.GetComponent<MeshRenderer>().enabled = show;
+        _right.GetComponent<MeshRenderer>().enabled = show;
+        if (!show) return;
         if (_shownXr)
         {
             // Rows arrive from the top, so v = 0 is the picture's top edge. The top rows carry the
@@ -414,6 +455,8 @@ public class WebEyeHost : MonoBehaviour
         var arg = CommandLine("-url");
         return arg != null && (arg.StartsWith("https://") || arg.StartsWith("http://")) ? arg : null;
     }
+
+    static bool HasArg(string name) => Array.IndexOf(Environment.GetCommandLineArgs(), name) >= 0;
 
     static string CommandLine(string name)
     {

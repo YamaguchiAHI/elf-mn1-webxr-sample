@@ -14,6 +14,8 @@
   button { font: bold 16px system-ui, sans-serif; padding: 14px 20px; border: 0; border-radius: 28px; background: #8ab4f8; color: #202124; width: 100%; }
   button:disabled { background: #5f6368; color: #c4c7c5; }
 </style>
+<!-- WebXR for the ELF-MN1 in ordinary browsers with MN1 Relay (MN1 Browser has its own copy) -->
+<script src="../mn1xr.js"></script>
 <!-- three.js (MIT License) from jsDelivr, a fixed version -->
 <script type="importmap">
 { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
@@ -148,10 +150,14 @@ if (window.MN1 && navigator.xr) {
     sizePanel(p.width, p.height);
     lean(p.tilt);
   }, 500);
-  navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+  // (with MN1 Relay, again when it starts or stops)
+  const check = () => navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+    if (MN1.inSession) return;
     enter.disabled = !ok;
-    enter.textContent = ok ? 'ELF-MN1 で立体表示' : '立体表示できません';
+    enter.textContent = ok ? 'ELF-MN1 で立体表示' : MN1.via === 'relay' ? 'MN1 Relay を起動してください' : '立体表示できません';
   });
+  check();
+  navigator.xr.addEventListener('devicechange', check);
 } else {
   enter.textContent = 'MN1 Browser アプリで開いてください';
 }
@@ -159,6 +165,7 @@ if (window.MN1 && navigator.xr) {
 // Why a session did not start, for the user.
 function whyNot(e) {
   if (e.name === 'NotAllowedError') return '立体表示が許可されませんでした。';
+  if (window.MN1 && MN1.via === 'relay' && !MN1.panel) return 'MN1 Relay が起動していないか、ELF-MN1 が PC に接続されていません。';
   if (window.MN1 && !MN1.panel) return 'ELF-MN1 が接続されていません。アプリの ELF-MN1 ボタンで接続を確かめてください。';
   return '立体表示を始められませんでした（' + e.message + '）';
 }

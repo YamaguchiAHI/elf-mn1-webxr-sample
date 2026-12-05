@@ -1,5 +1,7 @@
 // mn1xr.js: WebXR (immersive-vr) for web sites made for the ELF-MN1, opened in the MN1 Browser
-// app (Android + ELF-MN1). The app injects this script before every page's own scripts.
+// app (Android or Windows + ELF-MN1), or in an ordinary browser on a Windows PC that runs the
+// MN1 Relay app. The app injects this script before every page's own scripts; a site includes it
+// too (<script src="mn1xr.js">) for ordinary browsers, and then the app's copy is the one that runs.
 //
 // How it works: the app sends, every frame of a stereo session,
 //   __mn1(seq, leftEye, rightEye, leftBottom, rightBottom, leftUp)
@@ -13,9 +15,17 @@
 // frame each message comes from). A session needs the user's consent for the site, because it
 // sends the site where the viewer's eyes are; only the top frame can have one.
 //
+// In an ordinary browser the same messages go over a WebSocket to MN1 Relay on this PC
+// (ws://127.0.0.1:48761, which knows the site from the Origin header). MN1 Relay captures the
+// browser's window: when a session begins it gives the page a word to put in its title, to find
+// the window, and the page draws a known pattern in its canvas's top rows until MN1 Relay has
+// found the canvas in that window.
+//
 // What a site made for the ELF-MN1 can rely on:
-//  - window.MN1 is there (only in the app): MN1.version, MN1.panel ({ width, height, tilt } in
-//    metres and degrees, null until the display is connected), MN1.inSession;
+//  - window.MN1 is there (in the app, or with this script in an ordinary browser): MN1.version,
+//    MN1.via ('app' or 'relay'), MN1.panel ({ width, height, tilt } in metres and degrees, null
+//    until the display is connected; with MN1 Relay, also while MN1 Relay is not running),
+//    MN1.inSession; navigator.xr fires 'devicechange' when MN1 Relay comes or goes;
 //  - the standard WebXR API: navigator.xr.requestSession('immersive-vr'), XRWebGLLayer,
 //    reference spaces 'local', 'local-floor', 'viewer' (all the same world here);
 //  - the world is real size by default: origin at the panel's centre, 1 unit = 1 metre, y up,
@@ -28,26 +38,74 @@
   Object.defineProperty(window, '__mn1xrInstalled', { value: true });
   const native = window.MN1Native || null;
   const top = window === window.top;
-  const send = m => { if (native) native.postMessage(JSON.stringify(m)); };
+  // An ordinary browser: MN1 Relay on this PC, for the top page of a web site.
+  const relayed = !native && top && /^https?:$/.test(location.protocol);
+  const RELAY = 'ws://127.0.0.1:48761/';
+  const LOCATE = 0x5AC3A5;   // the pattern drawn while MN1 Relay looks for the canvas
 
   let C = null;   // the panel's corners { lb, rb, lu }
   let E = null;   // the eyes { seq, l, r }, only while a session runs
   let active = null, asking = null;
+  let ws = null, wsOpen = false, firstTry = null, retries = 0;
+  const send = m => {
+    if (native) native.postMessage(JSON.stringify(m));
+    else if (wsOpen) ws.send(m.t === 'begin' ? ['begin', m.x, m.y, m.w, m.h].join('\t') : m.t);
+  };
   const hook = (name, fn) => Object.defineProperty(window, name, { value: fn, writable: false, configurable: false });
   hook('__mn1panel', (lb, rb, lu) => { C = { lb, rb, lu }; });
   hook('__mn1', (seq, l, r, lb, rb, lu) => {
     C = { lb, rb, lu };
     if (active) E = { seq, l, r };
   });
+  function fromApp(m) {
+    if (m.t === 'granted' && asking) { const a = asking; asking = null; a.resolve(); }
+    else if (m.t === 'denied' && asking) { const a = asking; asking = null; a.reject(new DOMException('The user did not allow the stereo display', 'NotAllowedError')); }
+    else if (m.t === 'stop' && active) active.end();
+  }
   if (native) {
     native.addEventListener('message', e => {
       let m;
       try { m = JSON.parse(e.data); } catch (_) { return; }
-      if (m.t === 'granted' && asking) { const a = asking; asking = null; a.resolve(); }
-      else if (m.t === 'denied' && asking) { const a = asking; asking = null; a.reject(new DOMException('The user did not allow the stereo display', 'NotAllowedError')); }
-      else if (m.t === 'stop' && active) active.end();
+      fromApp(m);
     });
   }
+
+  // ---- MN1 Relay (an ordinary browser) ----------------------------------------------------
+  function fromRelay(m) {
+    const layer = active && active.renderState.baseLayer;
+    if (m.t === 'panel' || m.t === 'pose') {
+      C = { lb: m.lb, rb: m.rb, lu: m.lu };
+      if (m.t === 'pose' && active) E = { seq: m.seq, l: m.l, r: m.r };
+    } else if (m.t === 'find') { if (layer) layer._find(String(m.word)); }
+    else if (m.t === 'located') { if (layer) layer._found(); }
+    else if (m.t === 'lost') {
+      console.warn('mn1xr: MN1 Relay did not find this page\'s canvas in the browser\'s window (minimised, or covered?)');
+      if (active) active.end();
+    } else fromApp(m);
+  }
+  function connect() {
+    if (ws) return;
+    let done;
+    const settled = new Promise(r => { done = r; });
+    if (!firstTry) firstTry = settled;
+    try { ws = new WebSocket(RELAY); } catch (_) { ws = null; done(); return; }
+    ws.onopen = () => { wsOpen = true; retries = 0; done(); changed(); };
+    ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (_) { return; } fromRelay(m); };
+    ws.onclose = () => {
+      ws = null;
+      done();
+      if (wsOpen) {
+        wsOpen = false;
+        C = null;
+        if (asking) { const a = asking; asking = null; a.reject(new DOMException('MN1 Relay closed', 'InvalidStateError')); }
+        if (active) active.end();
+        changed();
+      }
+      // Tried again a while later, while the page is in view.
+      setTimeout(() => { if (!document.hidden) connect(); }, ++retries < 10 ? 3000 : 10000);
+    };
+  }
+  function changed() { if (xr) xr.dispatchEvent(new Event('devicechange')); }
 
   // ---- small vector, quaternion and matrix helpers ---------------------------------------
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -158,6 +216,13 @@
       this._id = 0;
       this._ended = false;
       this.onend = this.onselect = this.onselectstart = this.onselectend = this.oninputsourceschange = this.onvisibilitychange = null;
+      if (relayed) {
+        // In an ordinary browser: Esc ends the session, and so does leaving the tab (its picture stops).
+        this._key = e => { if (e.key === 'Escape') this.end(); };
+        this._hide = () => { if (document.hidden) this.end(); };
+        window.addEventListener('keydown', this._key, true);
+        document.addEventListener('visibilitychange', this._hide);
+      }
       const tick = t => {
         if (this._ended) return;
         this._raf = requestAnimationFrame(tick);
@@ -184,6 +249,8 @@
       if (this._ended) return Promise.resolve();
       this._ended = true;
       cancelAnimationFrame(this._raf);
+      if (this._key) window.removeEventListener('keydown', this._key, true);
+      if (this._hide) document.removeEventListener('visibilitychange', this._hide);
       if (this.renderState.baseLayer) this.renderState.baseLayer._detach();
       send({ t: 'end' });
       active = null;
@@ -257,32 +324,69 @@
       if (this._saved) return;
       const c = this._canvas;
       this._saved = { parent: c.parentNode, next: c.nextSibling, style: c.getAttribute('style'), width: c.width, height: c.height };
-      const aspect = C ? len(sub(C.lu, C.lb)) / len(sub(C.rb, C.lb)) : 2;   // one eye: height / width
-      // As large as fits above the end button: one eye's picture has the panel's shape.
-      const side = `min(${50 * aspect}vw, calc(100vh - 80px))`;   // the canvas's height
+      this._aspect = C ? len(sub(C.lu, C.lb)) / len(sub(C.rb, C.lb)) : 2;   // one eye: height / width
       const back = document.createElement('div');
       back.setAttribute('style', 'position:fixed;left:0;top:0;width:100vw;height:100vh;background:#000;z-index:2147483646;');
       const end = document.createElement('button');
       end.textContent = 'ELF-MN1 の立体表示を終わる';
-      end.setAttribute('style', `position:fixed;left:5vw;width:90vw;top:calc(${side} + 12px);height:52px;font:bold 16px system-ui,sans-serif;z-index:2147483647;border-radius:26px;border:0;background:#8ab4f8;color:#202124;`);
       end.addEventListener('click', () => { if (active) active.end(); });
       this._extras = [back, end];
+      this._end = end;
       document.body.appendChild(back);
       document.body.appendChild(c);
       document.body.appendChild(end);
+      this._place();
+      // On Windows the browser's window can change its size: the canvas is laid out again.
+      if (relayed || (window.chrome && window.chrome.webview)) {
+        this._onResize = () => this._place();
+        window.addEventListener('resize', this._onResize);
+      }
+    }
+    _place() {
+      const c = this._canvas, aspect = this._aspect;
+      // As large as fits above the end button: one eye's picture has the panel's shape.
+      const side = `min(${50 * aspect}vw, calc(100vh - 80px))`;   // the canvas's height
+      this._end.setAttribute('style', `position:fixed;left:5vw;width:90vw;top:calc(${side} + 12px);height:52px;font:bold 16px system-ui,sans-serif;z-index:2147483647;border-radius:26px;border:0;background:#8ab4f8;color:#202124;`);
       c.setAttribute('style', `position:fixed;left:calc((100vw - ${side} * ${2 / aspect}) / 2);top:0;width:calc(${side} * ${2 / aspect});height:${side};z-index:2147483647;margin:0;padding:0;border:0;transform:none;display:block;`);
-      const r = c.getBoundingClientRect(), vv = window.visualViewport, k = (vv ? vv.scale : 1) * devicePixelRatio;
+      let r = c.getBoundingClientRect();
+      const vv = window.visualViewport, k = (vv ? vv.scale : 1) * devicePixelRatio;
+      if (!vv || vv.scale === 1) {
+        // On whole screen pixels, so that the browser shows the canvas without resampling it.
+        const at = v => Math.round(v * k) / k + 'px';
+        Object.assign(c.style, { left: at(r.left), top: at(r.top), width: at(r.width), height: at(r.height) });
+        r = c.getBoundingClientRect();
+      }
       const ox = vv ? vv.offsetLeft : 0, oy = vv ? vv.offsetTop : 0;
       const px = { x: (r.left - ox) * k, y: (r.top - oy) * k, w: Math.round(r.width * k), h: Math.round(r.height * k) };
       c.width = px.w;
       c.height = px.h;
       this._size = { w: px.w, h: px.h };
+      if (relayed) this._locating = true;
       send({ t: 'begin', x: px.x, y: px.y, w: px.w, h: px.h });
+    }
+    // MN1 Relay: its word in the window's title, until it has found the window.
+    _find(word) {
+      if (this._title === undefined) this._title = document.title;
+      this._prefix = '[' + word + '] ';
+      document.title = this._prefix + this._title;
+    }
+    _found() {
+      this._locating = false;
+      this._restoreTitle();
+    }
+    _restoreTitle() {
+      if (this._title === undefined) return;
+      if (document.title.startsWith(this._prefix)) document.title = this._title;
+      this._title = undefined;
     }
     _detach() {
       const s = this._saved;
       if (!s) return;
       const c = this._canvas;
+      if (this._onResize) window.removeEventListener('resize', this._onResize);
+      this._onResize = null;
+      this._locating = false;
+      this._restoreTitle();
       for (const e of this._extras) e.remove();
       if (s.style === null) c.removeAttribute('style'); else c.setAttribute('style', s.style);
       if (s.parent) s.parent.insertBefore(c, s.next && s.next.parentNode === s.parent ? s.next : null);
@@ -293,7 +397,8 @@
       window.dispatchEvent(new Event('resize'));
     }
     // seq in the top pixel row (24 cells of 4x4, white = 1, lowest bit first): the app reads it
-    // back to measure the lag. The page's own GL state is put back as it was.
+    // back to measure the lag. While MN1 Relay looks for the canvas: the pattern LOCATE in those
+    // cells and its opposite in the 4 rows below. The page's own GL state is put back as it was.
     _mark(seq) {
       const gl = this.context, H = this._canvas.height;
       const fb = gl.getParameter(gl.FRAMEBUFFER_BINDING), sc = gl.isEnabled(gl.SCISSOR_TEST);
@@ -301,11 +406,14 @@
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.colorMask(true, true, true, true);
       gl.enable(gl.SCISSOR_TEST);
-      for (let i = 0; i < 24; i++) {
-        const on = (seq >> i) & 1;
-        gl.scissor(i * 4, H - 4, 4, 4);
-        gl.clearColor(on, on, on, 1);
-        gl.clear(gl.COLOR_BUFFER_BIT);
+      const rows = this._locating ? [[H - 4, LOCATE], [H - 8, ~LOCATE]] : [[H - 4, seq]];
+      for (const [y, bits] of rows) {
+        for (let i = 0; i < 24; i++) {
+          const on = (bits >> i) & 1;
+          gl.scissor(i * 4, y, 4, 4);
+          gl.clearColor(on, on, on, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        }
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
       if (!sc) gl.disable(gl.SCISSOR_TEST);
@@ -318,10 +426,17 @@
   // ---- navigator.xr --------------------------------------------------------------------
   class XRSystem extends EventTarget {
     constructor() { super(); this.ondevicechange = null; }
-    isSessionSupported(mode) { return Promise.resolve(mode === 'immersive-vr' && !!native && top); }
+    dispatchEvent(e) { const h = this['on' + e.type]; if (typeof h === 'function') h.call(this, e); return super.dispatchEvent(e); }
+    isSessionSupported(mode) {
+      if (mode !== 'immersive-vr' || !top || !(native || relayed)) return Promise.resolve(false);
+      if (native) return Promise.resolve(true);
+      // With MN1 Relay: whether it is running (a refused connection can take Windows 2 s).
+      return Promise.race([firstTry || Promise.resolve(), new Promise(r => setTimeout(r, 1500))]).then(() => wsOpen);
+    }
     requestSession(mode, init) {
-      if (mode !== 'immersive-vr' || !native || !top) return Promise.reject(new DOMException('Only immersive-vr in the top page is supported', 'NotSupportedError'));
+      if (mode !== 'immersive-vr' || !top || !(native || relayed)) return Promise.reject(new DOMException('Only immersive-vr in the top page is supported', 'NotSupportedError'));
       if (active || asking) return Promise.reject(new DOMException('A session is already running', 'InvalidStateError'));
+      if (relayed && !wsOpen) return Promise.reject(new DOMException('MN1 Relay is not running', 'InvalidStateError'));
       if (!C) return Promise.reject(new DOMException('The ELF-MN1 is not connected', 'InvalidStateError'));
       init = init || {};
       const known = ['viewer', 'local', 'local-floor', 'bounded-floor', 'unbounded'];
@@ -344,10 +459,12 @@
   for (const k in globals) Object.defineProperty(window, k, { value: globals[k], configurable: true, writable: true });
   // No WebXR Layers here: libraries (three.js) then take the XRWebGLLayer path.
   for (const k of ['XRWebGLBinding', 'XRProjectionLayer', 'XRMediaBinding']) Object.defineProperty(window, k, { value: undefined, configurable: true, writable: true });
-  Object.defineProperty(navigator, 'xr', { value: new XRSystem(), configurable: true });
-  if (native && top) {
+  const xr = new XRSystem();
+  Object.defineProperty(navigator, 'xr', { value: xr, configurable: true });
+  if ((native || relayed) && top) {
     const MN1 = {
       version: 1,
+      via: native ? 'app' : 'relay',
       get panel() {
         if (!C) return null;
         const across = sub(C.rb, C.lb), up = sub(C.lu, C.lb);
@@ -361,6 +478,10 @@
       },
     };
     Object.defineProperty(window, 'MN1', { value: Object.freeze(MN1), configurable: false, writable: false });
-    console.log('mn1xr: WebXR for the ELF-MN1 ready');
+    console.log('mn1xr: WebXR for the ELF-MN1 ready' + (relayed ? ' (through MN1 Relay)' : ''));
+    if (relayed) {
+      connect();
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && !ws) connect(); });
+    }
   }
 })();
