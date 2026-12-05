@@ -2,7 +2,7 @@
 
 ソニーの空間再現ディスプレイ ELF-MN1 に Web ページを立体表示するためのサンプルで、次の 2 つで構成されています。
 
-- MN1 Browser：Android 端末で動く Web ブラウザのアプリ（Unity）。開いているページを USB で接続した ELF-MN1 に映し、ELF-MN1 向けに作られたサイトは標準の WebXR API で立体表示できます。
+- MN1 Browser：Android 端末と Windows PC で動く Web ブラウザのアプリ（Unity）。開いているページを USB で接続した ELF-MN1 に映し、ELF-MN1 向けに作られたサイトは標準の WebXR API で立体表示できます。
 - ELF-MN1 向けのサイトのサンプル：MN1 Browser で立体表示する Web ページ（three.js の例と、WebGL2 だけで書いた例）。
 
 > **非公式のサンプルです。** ソニーとは関係がなく、ソニーのサポートの対象外です。
@@ -14,7 +14,7 @@
 <img src="docs/images/qr.png" width="240" alt="QR コードから読み取ったアドレス">
 </p>
 
-*左から、ホーム、three.js のサンプル（立体表示の前のプレビュー）、QR コードから読み取ったアドレスの確認。*
+*Android 版の画面で、左からホーム、three.js のサンプル（立体表示の前のプレビュー）、QR コードから読み取ったアドレスの確認。Windows 版の画面は[仕組みの解説](docs/app.md#windows-版)で紹介しています。*
 
 ## 特長
 
@@ -22,14 +22,14 @@
 - ワールドは実寸で、原点はパネルの中央、1 単位が 1 m です。ページは見る人の目の位置に合わせた左右の画像を描画します。
 - 普通のブラウザとして公開されているサイトを開け、開いているページは ELF-MN1 に平面で映ります。
 - QR コードを読み取って、アドレスを入力せずにサイトを開けます。カメラがない端末では画像から読み取ります。
-- ブックマークと、ほかのアプリからの URL の共有に対応しています。
-- 安全のための対策として、https の確認、証明書の検証、Google セーフ ブラウジングによる危険なサイトのブロック、立体表示の許可（目の位置をサイトに送るため）などを備えています。詳しくは[仕組みの解説](docs/app.md#安全のための対策)で説明しています。
+- ブックマークに対応し、Android 版ではほかのアプリから共有された URL も開けます。
+- 安全のための対策として、https の確認、証明書の検証、危険なサイトのブロック（Android 版は Google セーフ ブラウジング、Windows 版は Microsoft Defender SmartScreen）、立体表示の許可（目の位置をサイトに送るため）などを備えています。詳しくは[仕組みの解説](docs/app.md#安全のための対策)で説明しています。
 
 ## フォルダの構成
 
 | フォルダ | 内容 |
 |---|---|
-| [`UnityApp/`](UnityApp/README.md) | MN1 Browser の Unity プロジェクト。ビルドの手順は [UnityApp/README.md](UnityApp/README.md) を参照してください。 |
+| [`UnityApp/`](UnityApp/README.md) | MN1 Browser の Unity プロジェクト（Android 版と Windows 版）。ビルドの手順は [UnityApp/README.md](UnityApp/README.md) を参照してください。 |
 | [`WebSamples/`](WebSamples/README.md) | ELF-MN1 向けのサイトのサンプル。アプリのビルド時に同梱されます。 |
 | [`docs/`](docs/) | 解説 |
 
@@ -45,7 +45,8 @@
 | 必要なもの | 補足 |
 |---|---|
 | ELF-MN1 | |
-| Android 9 以降の端末 | USB で ELF-MN1 に接続できる端末。AYANEO Pocket DMG で動作を確認しています。 |
+| Android 9 以降の端末（Android 版） | USB で ELF-MN1 に接続できる端末。AYANEO Pocket DMG で動作を確認しています。 |
+| Windows 11 の PC（Windows 版） | ELF-MN1 を接続でき、ソニーの Spatial Reality Display Settings をインストールした PC。ページの表示には Windows の Microsoft Edge WebView2 ランタイムを使います。 |
 | Unity 6000.3 | アプリをビルドする場合に必要です。 |
 | Spatial Reality Display Plugin for Unity 3.0.0 | アプリをビルドする場合に必要です。このリポジトリには含まれていないため、ソニーの開発者サイトから入手します。 |
 
@@ -68,7 +69,9 @@ await renderer.xr.setSession(session);   // three.js の場合
 | ソフトウェア | ライセンス |
 |---|---|
 | Spatial Reality Display Plugin for Unity（Sony Corporation） | BSD 3-Clause License で、uHomography（MIT License）を含みます。このリポジトリには含まれていません。ELF-MN1 のランタイムにはソニーの使用許諾契約が適用されます。 |
-| AndroidX WebKit、CameraX | Apache License 2.0 |
-| ZXing | Apache License 2.0 |
+| AndroidX WebKit、CameraX（Android 版） | Apache License 2.0 |
+| ZXing（Android 版） | Apache License 2.0 |
+| WebView2 SDK（Microsoft、Windows 版） | BSD 3-Clause License と同じ条件の Microsoft のライセンス |
+| jsQR（Windows 版） | Apache License 2.0 |
 | Material Icons（Google） | Apache License 2.0 |
 | three.js（サンプルが CDN から読み込みます） | MIT License |

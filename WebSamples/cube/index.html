@@ -35,7 +35,7 @@ function ready() {
     enter.disabled = !ok;
     enter.textContent = ok ? 'ELF-MN1 で立体表示' : '立体表示できません';
   });
-  // the polyfill's session ends by its own button, the back key, or leaving the page
+  // the polyfill's session ends by its own button, the back key (Android), Esc (Windows), or leaving the page
   setInterval(() => {
     const p = MN1.panel;
     info.textContent = p ? `パネル ${(p.width * 100).toFixed(1)} × ${(p.height * 100).toFixed(1)} cm、傾き ${p.tilt.toFixed(0)}°` : 'ELF-MN1 の接続待ち';
@@ -91,7 +91,7 @@ function m4(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) 
 // Why a session did not start, for the user.
 function whyNot(e) {
   if (e.name === 'NotAllowedError') return '立体表示が許可されませんでした。';
-  if (window.MN1 && !MN1.panel) return 'ELF-MN1 が接続されていません。メニューの「ELF-MN1」から接続してください。';
+  if (window.MN1 && !MN1.panel) return 'ELF-MN1 が接続されていません。アプリの ELF-MN1 ボタンで接続を確かめてください。';
   return '立体表示を始められませんでした（' + e.message + '）';
 }
 enter.addEventListener('click', async () => {

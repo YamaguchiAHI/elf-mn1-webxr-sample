@@ -1,17 +1,22 @@
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using SRD.Core;
 using UnityEngine;
 
-// MN1 Browser: a web browser on an Android phone that shows on the ELF-MN1. Only Sony's public
-// Unity plugin and public Android APIs are used.
-//  - The phone's screen is an ordinary browser (Plugins/Android/WebEye.androidlib, Java).
+// MN1 Browser: a web browser that shows on the ELF-MN1. Only Sony's public Unity plugin and public
+// platform APIs are used.
+//  - On Android the phone's screen is an ordinary browser (Plugins/Android/WebEye.androidlib, Java).
+//    On Windows the browser is a window of its own on the PC's screen (Plugins/x86_64/WebEyeWin.dll,
+//    WebView2; source in Native/WebEyeWin) and this Unity window is on the ELF-MN1.
 //  - Every page gets mn1xr.js, a WebXR API for sites made for the ELF-MN1: an immersive session
 //    draws both eyes side by side into its canvas, laid over the page.
-//  - Every frame this script takes the newest picture of the page (PixelCopy of the browser's
-//    window) and lays it on quads exactly over the panel, seen only by one eye's camera each
-//    (layers 30 / 31): in a session the left half for the left eye and the right half for the
-//    right eye; otherwise the page as it is on the phone, flat, the same for both eyes.
+//  - Every frame this script takes the newest picture of the page (Android: PixelCopy of the
+//    browser's window; Windows: Windows.Graphics.Capture of it, straight into a GPU texture) and
+//    lays it on quads exactly over the panel, seen only by one eye's camera each (layers 30 / 31):
+//    in a session the left half for the left eye and the right half for the right eye; otherwise
+//    the page as it is on the screen, flat, the same for both eyes.
 //  - In a session (which the user allowed for that site) it sends the page, every frame, where
 //    Sony's plugin tracks the eyes and where the panel's corners are; outside one, only the panel.
 // In a session the page writes, in its canvas's top pixel row, the number of the eye places it
@@ -19,10 +24,11 @@ using UnityEngine;
 public class WebEyeHost : MonoBehaviour
 {
     const int LeftLayer = 30, RightLayer = 31;
-    const int FlatWidth = 720;            // the page's picture outside a session, in pixels across
+    const int FlatWidth = 720;            // Android: the page's picture outside a session, in pixels across
 
     SRDManagerBase _manager;
     AndroidJavaObject _web;
+    bool _win;                            // the Windows browser runs
     Texture2D _tex;
     Material _mat;
     MeshFilter _left, _right;
@@ -36,14 +42,19 @@ public class WebEyeHost : MonoBehaviour
     int _pictures, _picturesLastSecond, _framesLastSecond, _lagCount;
     float _secondStart, _pageFps, _unityFps, _lag, _lagSum;
 
+    bool Running => _web != null || _win;
+
     void Start()
     {
         Application.targetFrameRate = 60;
         QualitySettings.vSyncCount = 0;
+        FramePacing.Apply();   // Windows: its own 60 fps pacing (Unity's cap overshoots there)
         Screen.sleepTimeout = SleepTimeout.NeverSleep;
         _manager = Mn1Host.Manager;
         Mn1Host.Upright();
-        _home = IntentUrl() ?? _home;
+        _home = StartUrl() ?? _home;
+        var shots = CommandLine("-webeye-shots");
+        if (shots != null) StartCoroutine(Shots(shots));
         _mat = new Material(Shader.Find("WebEye/Quad"));
         _left = MakeQuad("WebEyeLeft", LeftLayer);
         _right = MakeQuad("WebEyeRight", RightLayer);
@@ -54,6 +65,18 @@ public class WebEyeHost : MonoBehaviour
             // DevTools may inspect the pages only in development builds.
             _web = new AndroidJavaObject("com.ahi.webeye.WebBrowser", activity, _home, Debug.isDebugBuild);
         }
+#elif UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        var profile = Path.Combine(Application.persistentDataPath, "WebView2");
+        _win = Win.WebEye_Start(_home, Application.streamingAssetsPath.Replace('/', '\\'), profile.Replace('/', '\\'), Debug.isDebugBuild);
+        if (!_win) Debug.LogError("[WebEye] the Windows browser did not start (StreamingAssets/mn1 missing?)");
+#endif
+    }
+
+    void OnApplicationQuit()
+    {
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        if (_win) Win.WebEye_Stop();
+        _win = false;
 #endif
     }
 
@@ -108,8 +131,9 @@ public class WebEyeHost : MonoBehaviour
     void LateUpdate()
     {
         _frames++;
+        PollWindows();
         Measure();
-        if (_web == null || !Corners(out var lb, out var rb, out var ru, out var lu)) return;
+        if (!Running || !Corners(out var lb, out var rb, out var ru, out var lu)) return;
         FindEyeCameras();
         if (_leftCam != null && _rightCam != null)
         {
@@ -117,12 +141,24 @@ public class WebEyeHost : MonoBehaviour
             _rightCam.cullingMask = (_rightCam.cullingMask | (1 << RightLayer)) & ~(1 << LeftLayer);
             // The eyes only in a session; outside one, now and then, the panel (for MN1.panel).
             if (_xr) SendPose(lb, rb, lu);
-            else if (_frames % 15 == 0) _web.Call("js", $"window.__mn1panel&&__mn1panel({V(lb)},{V(rb)},{V(lu)})");
+            else if (_frames % 15 == 0) Js($"window.__mn1panel&&__mn1panel({V(lb)},{V(rb)},{V(lu)})");
         }
-        // A new picture every frame in a session, every other frame for the flat page.
-        if (_xr || (_frames & 1) == 0) _web.Call("request", FlatWidth);
-        TakePicture();
+        if (_win) TakePictureWindows();
+        else
+        {
+            // A new picture every frame in a session, every other frame for the flat page.
+            if (_xr || (_frames & 1) == 0) _web.Call("request", FlatWidth);
+            TakePicture();
+        }
         PlaceQuads(lb, rb, ru, lu);
+    }
+
+    void Js(string script)
+    {
+        if (_web != null) _web.Call("js", script);
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        else if (_win) Win.WebEye_Js(script);
+#endif
     }
 
     void Measure()
@@ -142,8 +178,24 @@ public class WebEyeHost : MonoBehaviour
         var title = state == 1 ? "ELF-MN1 に接続しています…" : state == 2 ? "ELF-MN1 に接続しています" : "ELF-MN1 は接続されていません";
         var note = state == 2 ? "" : Mn1Connect.Note;
         var stats = $"{mode}　ページ {_pageFps:0} fps　Unity {_unityFps:0} fps" + (_xr ? $"　遅れ {_lag:0.0} フレーム" : "");
-        _web?.Call("mn1Status", state, title, note, Mn1Connect.ButtonLabel, stats);
+        if (_web != null) _web.Call("mn1Status", state, title, note, Mn1Connect.ButtonLabel, stats);
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        // (no connect button on Windows: the SDK connects as the app starts)
+        else if (_win) Win.WebEye_Status($"{{\"t\":\"mn1\",\"state\":{state},\"title\":{J(title)},\"note\":{J(_winNote ?? note)},\"button\":\"\",\"stats\":{J(stats)}}}");
+#endif
         Debug.Log($"[WebEye] unity {_unityFps:0.0} fps, pictures {_pageFps:0.0} fps, {mode}, lag {_lag:0.0} frames, connected {Mn1Connect.Connected}");
+    }
+
+    static string J(string s)
+    {
+        var b = new StringBuilder("\"");
+        foreach (var c in s ?? "")
+        {
+            if (c == '"' || c == '\\') b.Append('\\').Append(c);
+            else if (c < 0x20) b.Append($"\\u{(int)c:x4}");
+            else b.Append(c);
+        }
+        return b.Append('"').ToString();
     }
 
     // Unity is left-handed (z forward); the page is right-handed (WebGL): z is turned around.
@@ -155,7 +207,7 @@ public class WebEyeHost : MonoBehaviour
         _sentFrame[_seq & 4095] = _frames;
         var l = _leftCam.transform.position;
         var r = _rightCam.transform.position;
-        _web.Call("js", $"window.__mn1&&__mn1({_seq},{V(l)},{V(r)},{V(lb)},{V(rb)},{V(lu)})");
+        Js($"window.__mn1&&__mn1({_seq},{V(l)},{V(r)},{V(lb)},{V(rb)},{V(lu)})");
     }
 
     unsafe void TakePicture()
@@ -197,21 +249,127 @@ public class WebEyeHost : MonoBehaviour
         {
             if (Marshal.ReadByte(addr, stride * 1 + (i * 4 + 2) * 4) > 127) seq |= 1 << i;
         }
+        CountLag(seq, _frames);
+    }
+
+    // shownFrame: the frame that took the picture carrying the mark seq.
+    void CountLag(int seq, int shownFrame)
+    {
         if (seq == 0 || seq > _seq) return;
-        var lag = _frames - _sentFrame[seq & 4095];
+        var lag = shownFrame - _sentFrame[seq & 4095];
         if (lag < 0 || lag > 120) return;
         _lagSum += lag;
         _lagCount++;
     }
+
+    // ---- Windows --------------------------------------------------------------------------
+
+    IntPtr _winView;
+    int _winFrames = -1;
+    int _winEvents;                                  // render events sent to the plugin
+    readonly int[] _eventFrame = new int[4096];      // the frame that sent each
+    string _winNote;
+
+    void PollWindows()
+    {
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        if (!_win) return;
+        var buffer = new byte[1024];
+        for (var n = Win.WebEye_Poll(buffer, buffer.Length); n > 0; n = Win.WebEye_Poll(buffer, buffer.Length))
+        {
+            var e = Encoding.UTF8.GetString(buffer, 0, n).Split('\t');
+            switch (e[0])
+            {
+                case "session":
+                    OnSession(e.Length > 1 ? e[1] : "0");
+                    break;
+                case "connect":
+                    Mn1Connect.Connect();
+                    break;
+                case "error":
+                    _winNote = e.Length > 1 ? e[1] : null;
+                    Debug.LogError("[WebEye] " + _winNote);
+                    break;
+                case "quit":
+                    Debug.Log("[WebEye] the browser window was closed");
+#if UNITY_EDITOR
+                    UnityEditor.EditorApplication.isPlaying = false;
+#else
+                    Application.Quit();
+#endif
+                    break;
+            }
+        }
+        // The page's picture is copied into the texture on the render thread, before this frame draws.
+        _winEvents++;
+        _eventFrame[_winEvents & 4095] = _frames;
+        GL.IssuePluginEvent(Win.WebEye_RenderEvent(), 0);
+#endif
+    }
+
+    void TakePictureWindows()
+    {
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        var view = Win.WebEye_Picture(out var w, out var h, out var xr, out var frames);
+        if (view == IntPtr.Zero || w <= 0 || h <= 0) return;
+        if (_tex == null || _tex.width != w || _tex.height != h)
+        {
+            if (_tex != null) Destroy(_tex);
+            _tex = Texture2D.CreateExternalTexture(w, h, TextureFormat.BGRA32, true, false, view);
+            _tex.wrapMode = TextureWrapMode.Clamp;
+            _tex.filterMode = FilterMode.Trilinear;
+            _tex.anisoLevel = 4;
+            _mat.mainTexture = _tex;
+            _winView = view;
+            Debug.Log($"[WebEye] picture {w}x{h} ({(xr != 0 ? "session" : "page")})");
+        }
+        else if (view != _winView)
+        {
+            _tex.UpdateExternalTexture(view);
+            _winView = view;
+        }
+        _picW = w;
+        _picH = h;
+        _shownXr = xr != 0;
+        if (frames != _winFrames)
+        {
+            _winFrames = frames;
+            _pictures++;
+        }
+        if (_shownXr)
+        {
+            var seq = Win.WebEye_Mark(out var ev);
+            if (seq != 0 && _winEvents - ev < 4096) CountLag(seq, _eventFrame[ev & 4095]);
+        }
+#endif
+    }
+
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+    static class Win
+    {
+        const string Dll = "WebEyeWin";
+        [DllImport(Dll)] [return: MarshalAs(UnmanagedType.I1)]
+        public static extern bool WebEye_Start([MarshalAs(UnmanagedType.LPUTF8Str)] string home, [MarshalAs(UnmanagedType.LPUTF8Str)] string webRoot, [MarshalAs(UnmanagedType.LPUTF8Str)] string userData, [MarshalAs(UnmanagedType.I1)] bool devtools);
+        [DllImport(Dll)] public static extern void WebEye_Stop();
+        [DllImport(Dll)] public static extern void WebEye_Js([MarshalAs(UnmanagedType.LPUTF8Str)] string script);
+        [DllImport(Dll)] public static extern void WebEye_Status([MarshalAs(UnmanagedType.LPUTF8Str)] string json);
+        [DllImport(Dll)] public static extern int WebEye_Poll(byte[] buffer, int size);
+        [DllImport(Dll)] public static extern IntPtr WebEye_RenderEvent();
+        [DllImport(Dll)] public static extern IntPtr WebEye_Picture(out int w, out int h, out int xr, out int frames);
+        [DllImport(Dll)] public static extern int WebEye_Mark(out int ev);
+    }
+#endif
 
     void PlaceQuads(Vector3 lb, Vector3 rb, Vector3 ru, Vector3 lu)
     {
         if (_tex == null) return;
         if (_shownXr)
         {
-            // Rows arrive from the top, so v = 0 is the picture's top edge.
-            Set(_left.sharedMesh, lb, rb, ru, lu, 0f, 0.5f);
-            Set(_right.sharedMesh, lb, rb, ru, lu, 0.5f, 1f);
+            // Rows arrive from the top, so v = 0 is the picture's top edge. The top rows carry the
+            // page's mark (for the lag): left out, with a pixel or two to spare, not to blink there.
+            var skip = Mathf.Min(6f / Mathf.Max(_picH, 1), 0.1f);
+            Set(_left.sharedMesh, lb, rb, ru, lu, 0f, 0.5f, skip);
+            Set(_right.sharedMesh, lb, rb, ru, lu, 0.5f, 1f, skip);
             return;
         }
         // The page, flat on the panel, as large as fits with its own shape, centred.
@@ -237,7 +395,8 @@ public class WebEyeHost : MonoBehaviour
         mesh.RecalculateBounds();
     }
 
-    static string IntentUrl()
+    // The first page: Android's intent extra "url"; Windows' command line (-url <address>).
+    static string StartUrl()
     {
 #if UNITY_ANDROID && !UNITY_EDITOR
         try
@@ -252,7 +411,47 @@ public class WebEyeHost : MonoBehaviour
         }
         catch (Exception) { }
 #endif
+        var arg = CommandLine("-url");
+        return arg != null && (arg.StartsWith("https://") || arg.StartsWith("http://")) ? arg : null;
+    }
+
+    static string CommandLine(string name)
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (var i = 0; i + 1 < args.Length; i++) if (args[i] == name) return args[i + 1];
         return null;
+    }
+
+    // For development (-webeye-shots <folder>): every 2 s, what the eye cameras draw for the
+    // ELF-MN1 (left.png, right.png) and the browser's picture as Unity has it (picture.png).
+    System.Collections.IEnumerator Shots(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        while (true)
+        {
+            yield return new WaitForSecondsRealtime(2);
+            yield return new WaitForEndOfFrame();
+            if (_leftCam != null && _leftCam.targetTexture != null) Save(_leftCam.targetTexture, Path.Combine(dir, "left.png"));
+            if (_rightCam != null && _rightCam.targetTexture != null) Save(_rightCam.targetTexture, Path.Combine(dir, "right.png"));
+            if (_tex != null) Save(_tex, Path.Combine(dir, "picture.png"), true);
+        }
+    }
+
+    // topFirst: the texture's rows start at the top (the browser's picture).
+    static void Save(Texture tex, string path, bool topFirst = false)
+    {
+        var rt = RenderTexture.GetTemporary(tex.width, tex.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+        if (topFirst) Graphics.Blit(tex, rt, new Vector2(1, -1), new Vector2(0, 1));
+        else Graphics.Blit(tex, rt);
+        var was = RenderTexture.active;
+        RenderTexture.active = rt;
+        var pic = new Texture2D(rt.width, rt.height, TextureFormat.RGBA32, false);
+        pic.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
+        pic.Apply(false);
+        RenderTexture.active = was;
+        RenderTexture.ReleaseTemporary(rt);
+        File.WriteAllBytes(path, pic.EncodeToPNG());
+        Destroy(pic);
     }
 
     void Update()
@@ -262,12 +461,13 @@ public class WebEyeHost : MonoBehaviour
     }
 
     // For development: started with the intent extra mn1_brightness (adb shell am start ...
-    // --ei mn1_brightness 0), the ELF-MN1's backlight is set to that level once it is connected
-    // (Sony's public PortraitSRDManager API). The level it had is logged, to put it back.
+    // --ei mn1_brightness 0), or on Windows with -mn1-brightness 0, the ELF-MN1's backlight is set
+    // to that level once it is connected (Sony's public PortraitSRDManager API). The level it had
+    // is logged, to put it back.
     int _brightness = -2;
     void ApplyBrightness()
     {
-        if (_brightness == -2) _brightness = IntentInt("mn1_brightness", -1);
+        if (_brightness == -2) _brightness = IntentInt("mn1_brightness", int.TryParse(CommandLine("-mn1-brightness"), out var b) ? b : -1);
         if (_brightness < 0 || !Mn1Connect.Connected) return;
         if (_manager is PortraitSRDManager m)
         {

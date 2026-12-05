@@ -1,0 +1,1233 @@
+// WebEyeWin: the browser of MN1 Browser for Windows, as a Unity native plugin.
+//
+//  - A window of its own on the PC's screen (the Unity window is on the ELF-MN1) with two WebView2
+//    controls: the browser's bar and sheets (an app page, web/win/chrome.html) and the page.
+//  - Every page gets mn1xr.js (the same WebXR script as on Android) behind a small shim that gives
+//    it MN1Native over chrome.webview; the app's own pages also get MN1Home.
+//  - The window is captured with Windows.Graphics.Capture on Unity's own D3D11 device; on Unity's
+//    render thread the page's part of the newest frame is copied into a texture Unity shows on the
+//    panel (the whole page flat, or, in a stereo session, the canvas with both eyes).
+//  - The decisions a browser makes for safety (http, certificates, downloads, permissions, other
+//    apps) are taken here or by the bar page, which only ever loads the app's own pages.
+//
+// Unity talks to it through the WebEye_* functions below (WebEyeHost.cs).
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h>
+#include <shlwapi.h>
+#include <dwmapi.h>
+#include <d3d11_4.h>
+#include <dxgi1_2.h>
+#include <wrl.h>
+#include <wincrypt.h>
+
+#include <atomic>
+#include <cstdio>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.Capture.h>
+#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include <windows.graphics.capture.interop.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
+
+#include "WebView2.h"
+#include "WebView2EnvironmentOptions.h"
+#include "IUnityInterface.h"
+#include "IUnityGraphics.h"
+#include "IUnityGraphicsD3D11.h"
+
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "windowsapp.lib")
+#pragma comment(lib, "WebView2LoaderStatic.lib")
+#pragma comment(lib, "advapi32.lib")
+
+using Microsoft::WRL::Callback;
+using Microsoft::WRL::ComPtr;
+namespace wgc = winrt::Windows::Graphics::Capture;
+namespace wgd = winrt::Windows::Graphics::DirectX;
+
+static const wchar_t* kAppHost = L"appassets.mn1browser.example";
+static const std::wstring kAppOrigin = L"https://appassets.mn1browser.example";
+static const UINT WM_RUN = WM_APP + 1;
+
+// ---- small helpers ------------------------------------------------------------------------
+
+static std::wstring Widen(const char* s)
+{
+    if (!s) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+    std::wstring w(n > 0 ? n - 1 : 0, L'\0');
+    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s, -1, &w[0], n);
+    return w;
+}
+
+static std::string Narrow(const std::wstring& w)
+{
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n, '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
+    return s;
+}
+
+static std::wstring JsonString(const std::wstring& s)
+{
+    std::wstring o = L"\"";
+    for (wchar_t c : s)
+    {
+        switch (c)
+        {
+        case L'"': o += L"\\\""; break;
+        case L'\\': o += L"\\\\"; break;
+        case L'\n': o += L"\\n"; break;
+        case L'\r': o += L"\\r"; break;
+        case L'\t': o += L"\\t"; break;
+        default:
+            if (c < 0x20 || c == 0x2028 || c == 0x2029) { wchar_t b[8]; swprintf(b, 8, L"\\u%04x", (unsigned)c); o += b; }
+            else o += c;
+        }
+    }
+    return o + L"\"";
+}
+
+static std::vector<std::wstring> Split(const std::wstring& s, wchar_t sep)
+{
+    std::vector<std::wstring> parts;
+    size_t start = 0;
+    for (;;)
+    {
+        size_t at = s.find(sep, start);
+        parts.push_back(s.substr(start, at == std::wstring::npos ? std::wstring::npos : at - start));
+        if (at == std::wstring::npos) break;
+        start = at + 1;
+    }
+    return parts;
+}
+
+static std::wstring Lower(std::wstring s)
+{
+    for (auto& c : s) c = (wchar_t)towlower(c);
+    return s;
+}
+
+static bool StartsWith(const std::wstring& s, const std::wstring& p) { return s.compare(0, p.size(), p) == 0; }
+
+static std::wstring Scheme(const std::wstring& url)
+{
+    size_t c = url.find(L':');
+    return c == std::wstring::npos ? L"" : Lower(url.substr(0, c));
+}
+
+// scheme://host[:port] of an http(s) address; empty for anything else.
+static std::wstring OriginOf(const std::wstring& url)
+{
+    std::wstring s = Scheme(url);
+    if (s != L"http" && s != L"https") return L"";
+    size_t start = url.find(L"//");
+    if (start == std::wstring::npos) return L"";
+    start += 2;
+    size_t end = url.find_first_of(L"/?#", start);
+    std::wstring authority = url.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+    size_t at = authority.rfind(L'@');
+    if (at != std::wstring::npos) authority = authority.substr(at + 1);
+    return s + L"://" + Lower(authority);
+}
+
+static std::wstring HostOf(const std::wstring& url)
+{
+    std::wstring o = OriginOf(url);
+    if (o.empty()) return L"";
+    std::wstring h = o.substr(o.find(L"//") + 2);
+    if (!h.empty() && h[0] == L'[') return h.substr(0, h.find(L']') + 1);
+    size_t colon = h.rfind(L':');
+    return colon == std::wstring::npos ? h : h.substr(0, colon);
+}
+
+static bool IsApp(const std::wstring& url) { return OriginOf(url) == kAppOrigin; }
+
+static std::wstring ReadFileText(const std::wstring& path)
+{
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return L"";
+    LARGE_INTEGER size{};
+    GetFileSizeEx(f, &size);
+    std::string bytes((size_t)size.QuadPart, '\0');
+    DWORD got = 0;
+    if (size.QuadPart > 0) ReadFile(f, &bytes[0], (DWORD)size.QuadPart, &got, nullptr);
+    CloseHandle(f);
+    if (bytes.size() >= 3 && (unsigned char)bytes[0] == 0xEF) bytes = bytes.substr(3);
+    return Widen(bytes.c_str());
+}
+
+static void Log(const std::wstring& s)
+{
+    OutputDebugStringW((L"[WebEyeWin] " + s + L"\n").c_str());
+}
+
+// ---- state ----------------------------------------------------------------------------------
+
+struct Crop { int x = 0, y = 0, w = 0, h = 0; bool xr = false; };
+
+static IUnityInterfaces* s_unity;
+static ID3D11Device* s_device;
+
+static std::thread s_thread;
+static DWORD s_threadId;
+static HWND s_hwnd;
+static std::atomic<bool> s_running{false};
+static std::mutex s_runLock;
+static std::deque<std::function<void()>> s_runQueue;
+
+static std::mutex s_eventLock;
+static std::deque<std::string> s_events;
+
+static std::wstring s_home, s_webRoot, s_userData, s_shim;
+static bool s_devtools;
+
+static ComPtr<ICoreWebView2Environment> s_env;
+static ComPtr<ICoreWebView2Controller> s_barCtl, s_pageCtl;
+static ComPtr<ICoreWebView2> s_bar, s_page;
+static bool s_sheet;            // the bar page covers the window (a sheet or a notice is open)
+static int s_barDip = 56;       // the bar's height in DIPs
+static std::set<std::wstring> s_httpAllowed;   // hosts the user chose to open over http (this run)
+static std::wstring s_navUrl;   // the address being opened (a failed one is not the page's Source)
+static int s_certStatus;        // its certificate's error (COREWEBVIEW2_WEB_ERROR_STATUS), 0 if none
+static bool s_wasDownload;      // it turned out to be a file to save (its own notice, not an error)
+
+// The stereo session (mn1xr.js in the page): the page that asked, whether it was allowed, the canvas.
+static std::wstring s_sessionOrigin;
+static bool s_asking, s_granted, s_inSession;
+static RECT s_canvas;           // in the page's pixels
+
+// Capture.
+static std::mutex s_frameLock;
+static wgc::GraphicsCaptureItem s_item{nullptr};
+static wgc::Direct3D11CaptureFramePool s_pool{nullptr};
+static wgc::GraphicsCaptureSession s_session{nullptr};
+static wgc::Direct3D11CaptureFrame s_latest{nullptr};
+static winrt::Windows::Graphics::SizeInt32 s_poolSize{};
+static std::atomic<int> s_frameCount{0};
+static Crop s_crop;             // the part of the captured window to show (window pixels)
+static bool s_frozen;           // a sheet covers the page: keep the last picture
+
+// Unity's texture: written on the render thread.
+static ID3D11Texture2D* s_out;
+static ID3D11ShaderResourceView* s_outSrv;
+static int s_outW, s_outH, s_shownFrame = -1;
+static bool s_outXr;
+static std::vector<IUnknown*> s_retired;      // old views Unity may still hold for a frame or two
+// The mark: staging copies of the canvas's top-left corner, read once the GPU has made them.
+struct MarkCopy { ID3D11Texture2D* t; int event; bool pending; };
+static MarkCopy s_mark[4];
+static int s_markAt;
+static int s_renderEvents;      // render events so far (Unity sends one a frame)
+static std::mutex s_markLock;
+static int s_seq, s_seqEvent;   // the newest mark read, and the render event that copied its picture
+
+// ---- running things on the browser's thread ---------------------------------------------------
+
+static void Run(std::function<void()> f)
+{
+    {
+        std::lock_guard<std::mutex> g(s_runLock);
+        s_runQueue.push_back(std::move(f));
+    }
+    if (s_hwnd) PostMessageW(s_hwnd, WM_RUN, 0, 0);
+}
+
+static void Event(const std::string& e)
+{
+    std::lock_guard<std::mutex> g(s_eventLock);
+    s_events.push_back(e);
+}
+
+static void ToBar(const std::wstring& json)
+{
+    if (s_bar) s_bar->PostWebMessageAsJson(json.c_str());
+}
+
+static void ToPage(const std::wstring& text)
+{
+    if (s_page) s_page->PostWebMessageAsString(text.c_str());
+}
+
+// ---- layout ------------------------------------------------------------------------------------
+
+static int Dpi() { return s_hwnd ? (int)GetDpiForWindow(s_hwnd) : 96; }
+
+static RECT PageRect()
+{
+    RECT c{};
+    GetClientRect(s_hwnd, &c);
+    RECT p = c;
+    p.top = std::min<LONG>(c.bottom, MulDiv(s_barDip, Dpi(), 96));
+    return p;
+}
+
+// Where the page's picture is in the captured frame (the frame is the window's visible bounds).
+static void UpdateCrop()
+{
+    if (!s_hwnd) return;
+    RECT page = PageRect();
+    RECT bounds{};
+    if (FAILED(DwmGetWindowAttribute(s_hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof bounds))) GetWindowRect(s_hwnd, &bounds);
+    POINT client{0, 0};
+    ClientToScreen(s_hwnd, &client);
+    int ox = client.x - bounds.left, oy = client.y - bounds.top;
+    Crop c;
+    if (s_inSession)
+    {
+        c.x = ox + page.left + s_canvas.left;
+        c.y = oy + page.top + s_canvas.top;
+        c.w = s_canvas.right - s_canvas.left;
+        c.h = s_canvas.bottom - s_canvas.top;
+        c.xr = true;
+    }
+    else
+    {
+        c.x = ox + page.left;
+        c.y = oy + page.top;
+        c.w = page.right - page.left;
+        c.h = page.bottom - page.top;
+    }
+    std::lock_guard<std::mutex> g(s_frameLock);
+    s_crop = c;
+    s_frozen = s_sheet;
+}
+
+static void Layout()
+{
+    if (!s_hwnd || !s_barCtl || !s_pageCtl) return;
+    RECT c{};
+    GetClientRect(s_hwnd, &c);
+    RECT bar = c;
+    if (!s_sheet) bar.bottom = std::min<LONG>(c.bottom, MulDiv(s_barDip, Dpi(), 96));
+    s_barCtl->put_Bounds(bar);
+    s_pageCtl->put_Bounds(PageRect());
+    s_pageCtl->put_IsVisible(!s_sheet);
+    UpdateCrop();
+}
+
+// ---- the stereo session -----------------------------------------------------------------------
+
+static void EndSession(bool tellPage)
+{
+    if (tellPage && s_granted) ToPage(L"n:stop");
+    bool was = s_inSession;
+    s_asking = s_granted = s_inSession = false;
+    s_sessionOrigin.clear();
+    if (was)
+    {
+        Event("session\t0");
+        ToBar(L"{\"t\":\"session\",\"on\":false}");
+        UpdateCrop();
+    }
+}
+
+static void OnNative(const std::wstring& origin, const std::vector<std::wstring>& m)
+{
+    const std::wstring& t = m[1];
+    if (t == L"request")
+    {
+        s_sessionOrigin = origin;
+        s_asking = true;
+        s_granted = false;
+        if (origin == kAppOrigin)
+        {
+            // The app's own samples need not ask.
+            s_asking = false;
+            s_granted = true;
+            ToPage(L"n:granted");
+        }
+        else ToBar(L"{\"t\":\"ask\",\"origin\":" + JsonString(origin) + L"}");
+    }
+    else if (t == L"begin" && m.size() >= 6)
+    {
+        if (!s_granted || origin != s_sessionOrigin) return;
+        double x = _wtof(m[2].c_str()), y = _wtof(m[3].c_str()), w = _wtof(m[4].c_str()), h = _wtof(m[5].c_str());
+        s_canvas = { (LONG)(x + 0.5), (LONG)(y + 0.5), (LONG)(x + 0.5) + (LONG)w, (LONG)(y + 0.5) + (LONG)h };
+        s_inSession = true;
+        UpdateCrop();
+        Event("session\t1");
+        ToBar(L"{\"t\":\"session\",\"on\":true}");
+    }
+    else if (t == L"end")
+    {
+        if (origin != s_sessionOrigin) return;
+        EndSession(false);
+    }
+}
+
+// ---- the page ------------------------------------------------------------------------------------
+
+static void PageState()
+{
+    if (!s_page) return;
+    LPWSTR url = nullptr, title = nullptr;
+    BOOL back = FALSE, fwd = FALSE;
+    s_page->get_Source(&url);
+    s_page->get_DocumentTitle(&title);
+    s_page->get_CanGoBack(&back);
+    s_page->get_CanGoForward(&fwd);
+    ToBar(L"{\"t\":\"page\",\"url\":" + JsonString(url ? url : L"") + L",\"title\":" + JsonString(title ? title : L"") +
+          L",\"back\":" + (back ? L"true" : L"false") + L",\"forward\":" + (fwd ? L"true" : L"false") + L"}");
+    CoTaskMemFree(url);
+    CoTaskMemFree(title);
+}
+
+static void Navigate(const std::wstring& url)
+{
+    if (s_page) s_page->Navigate(url.c_str());
+}
+
+static void OpenOutside(const std::wstring& url)
+{
+    std::wstring s = Scheme(url);
+    if (s != L"http" && s != L"https" && s != L"mailto" && s != L"tel") return;
+    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// intent:...#Intent;...;S.browser_fallback_url=<encoded>;end
+static std::wstring IntentFallback(const std::wstring& url)
+{
+    size_t at = url.find(L"S.browser_fallback_url=");
+    if (at == std::wstring::npos) return L"";
+    at += 23;
+    size_t end = url.find(L';', at);
+    std::wstring enc = url.substr(at, end == std::wstring::npos ? std::wstring::npos : end - at);
+    wchar_t buf[4096];
+    DWORD n = 4096;
+    if (FAILED(UrlUnescapeW(&enc[0], buf, &n, 0))) return L"";
+    std::wstring fallback(buf);
+    std::wstring s = Scheme(fallback);
+    return (s == L"https" || s == L"http") ? fallback : L"";
+}
+
+static void Snapshot(std::function<void()> then)
+{
+    if (!s_page || s_sheet) { then(); return; }
+    ComPtr<IStream> stream;
+    CreateStreamOnHGlobal(nullptr, TRUE, &stream);
+    s_page->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, stream.Get(),
+        Callback<ICoreWebView2CapturePreviewCompletedHandler>([stream, then](HRESULT hr) -> HRESULT {
+            if (SUCCEEDED(hr))
+            {
+                HGLOBAL mem = nullptr;
+                GetHGlobalFromStream(stream.Get(), &mem);
+                STATSTG st{};
+                stream->Stat(&st, STATFLAG_NONAME);
+                DWORD size = (DWORD)st.cbSize.QuadPart;
+                const BYTE* bytes = (const BYTE*)GlobalLock(mem);
+                DWORD chars = 0;
+                CryptBinaryToStringW(bytes, size, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &chars);
+                std::wstring b64(chars, L'\0');
+                CryptBinaryToStringW(bytes, size, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, &b64[0], &chars);
+                GlobalUnlock(mem);
+                b64.resize(chars);
+                ToBar(L"{\"t\":\"snapshot\",\"data\":\"data:image/jpeg;base64," + b64 + L"\"}");
+            }
+            then();
+            return S_OK;
+        }).Get());
+}
+
+static void SetSheet(bool on)
+{
+    if (on == s_sheet) return;
+    if (on)
+    {
+        Snapshot([] {
+            s_sheet = true;
+            Layout();
+        });
+    }
+    else
+    {
+        s_sheet = false;
+        Layout();
+        if (s_pageCtl) s_pageCtl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    }
+}
+
+static void ClearData()
+{
+    ComPtr<ICoreWebView2_13> w13;
+    if (s_page && SUCCEEDED(s_page.As(&w13)))
+    {
+        ComPtr<ICoreWebView2Profile> profile;
+        w13->get_Profile(&profile);
+        ComPtr<ICoreWebView2Profile2> p2;
+        if (profile && SUCCEEDED(profile.As(&p2)))
+        {
+            p2->ClearBrowsingDataAll(Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>([](HRESULT) -> HRESULT {
+                ToBar(L"{\"t\":\"cleared\"}");
+                return S_OK;
+            }).Get());
+        }
+    }
+    s_httpAllowed.clear();
+}
+
+// Messages from the bar page: fields separated by tabs.
+static void OnBar(const std::wstring& text)
+{
+    auto m = Split(text, L'\t');
+    const std::wstring& c = m[0];
+    auto arg = [&](size_t i) { return i < m.size() ? m[i] : std::wstring(); };
+    if (c == L"go") Navigate(arg(1));
+    else if (c == L"back") { if (s_page) s_page->GoBack(); }
+    else if (c == L"forward") { if (s_page) s_page->GoForward(); }
+    else if (c == L"reload") { if (s_page) s_page->Reload(); }
+    else if (c == L"stopload") { if (s_page) s_page->Stop(); }
+    else if (c == L"sheet") SetSheet(arg(1) == L"1");
+    else if (c == L"bar") { s_barDip = std::max(40, _wtoi(arg(1).c_str())); Layout(); }
+    else if (c == L"allowhttp")
+    {
+        s_httpAllowed.insert(Lower(HostOf(arg(1))));
+        Navigate(arg(1));
+    }
+    else if (c == L"stereo")
+    {
+        if (!s_asking || arg(2) != s_sessionOrigin) return;
+        s_asking = false;
+        if (arg(1) == L"allow") { s_granted = true; ToPage(L"n:granted"); }
+        else { s_sessionOrigin.clear(); ToPage(L"n:denied"); }
+    }
+    else if (c == L"endsession") EndSession(true);
+    else if (c == L"outside") OpenOutside(arg(1));
+    else if (c == L"clear") ClearData();
+    else if (c == L"connect") Event("connect");
+    else if (c == L"focuspage") { if (s_pageCtl) s_pageCtl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); }
+    else if (c == L"title") SetWindowTextW(s_hwnd, arg(1).c_str());
+}
+
+static void OnPageMessage(ICoreWebView2WebMessageReceivedEventArgs* args)
+{
+    LPWSTR src = nullptr, msg = nullptr;
+    args->get_Source(&src);
+    std::wstring origin = OriginOf(src ? src : L"");
+    CoTaskMemFree(src);
+    if (FAILED(args->TryGetWebMessageAsString(&msg)) || !msg) return;
+    std::wstring text = msg;
+    CoTaskMemFree(msg);
+    auto m = Split(text, L'\t');
+    if (m.size() < 2) return;
+    if (m[0] == L"n") OnNative(origin, m);
+    else if (m[0] == L"h" && origin == kAppOrigin)
+    {
+        // MN1Home (the app's own pages only).
+        if (m[1] == L"scan") { ToBar(L"{\"t\":\"scan\"}"); }
+        else if (m[1] == L"open" && m.size() >= 3)
+        {
+            std::wstring s = Scheme(m[2]);
+            if (s == L"https" || s == L"http") Navigate(m[2]);
+        }
+    }
+}
+
+static void SetUpPage()
+{
+    ComPtr<ICoreWebView2Settings> st;
+    s_page->get_Settings(&st);
+    st->put_AreDevToolsEnabled(s_devtools);
+    st->put_AreHostObjectsAllowed(FALSE);
+    st->put_IsWebMessageEnabled(TRUE);
+    st->put_IsStatusBarEnabled(TRUE);
+    ComPtr<ICoreWebView2Settings4> st4;
+    if (SUCCEEDED(st.As(&st4)))
+    {
+        st4->put_IsGeneralAutofillEnabled(FALSE);
+        st4->put_IsPasswordAutosaveEnabled(FALSE);
+    }
+    // Microsoft Defender SmartScreen checks the pages (on by default; said here so it stays on).
+    ComPtr<ICoreWebView2Settings8> st8;
+    if (SUCCEEDED(st.As(&st8))) st8->put_IsReputationCheckingRequired(TRUE);
+    ComPtr<ICoreWebView2_3> w3;
+    if (SUCCEEDED(s_page.As(&w3))) w3->SetVirtualHostNameToFolderMapping(kAppHost, s_webRoot.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS);
+
+    s_page->AddScriptToExecuteOnDocumentCreated(s_shim.c_str(), nullptr);
+
+    s_page->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* a) -> HRESULT {
+            LPWSTR u = nullptr;
+            a->get_Uri(&u);
+            std::wstring url = u ? u : L"";
+            CoTaskMemFree(u);
+            BOOL user = FALSE;
+            a->get_IsUserInitiated(&user);
+            std::wstring s = Scheme(url);
+            if (s == L"https" || url == L"about:blank")
+            {
+                // (fine)
+            }
+            else if (s == L"http")
+            {
+                if (!s_httpAllowed.count(Lower(HostOf(url))))
+                {
+                    a->put_Cancel(TRUE);
+                    ToBar(L"{\"t\":\"notice\",\"kind\":\"http\",\"url\":" + JsonString(url) + L"}");
+                    return S_OK;
+                }
+            }
+            else if (s == L"intent")
+            {
+                a->put_Cancel(TRUE);
+                std::wstring fallback = IntentFallback(url);
+                if (!fallback.empty()) Navigate(fallback);
+                else if (user) ToBar(L"{\"t\":\"external\",\"url\":" + JsonString(url) + L"}");
+                return S_OK;
+            }
+            else
+            {
+                // javascript:, file:, data:, blob:, and any other app's scheme.
+                a->put_Cancel(TRUE);
+                if (user && s != L"javascript" && s != L"file" && s != L"data" && s != L"blob")
+                    ToBar(L"{\"t\":\"external\",\"url\":" + JsonString(url) + L"}");
+                return S_OK;
+            }
+            EndSession(false);
+            s_navUrl = url;
+            s_certStatus = 0;
+            s_wasDownload = false;
+            ToBar(L"{\"t\":\"loading\",\"on\":true,\"url\":" + JsonString(url) + L"}");
+            return S_OK;
+        }).Get(), nullptr);
+
+    s_page->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* a) -> HRESULT {
+            BOOL ok = FALSE;
+            a->get_IsSuccess(&ok);
+            COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+            a->get_WebErrorStatus(&status);
+            ToBar(L"{\"t\":\"loading\",\"on\":false}");
+            PageState();
+            // A certificate turned down (below) ends as a cancelled or unknown error: its own reason is shown.
+            int why = s_certStatus ? s_certStatus : (int)status;
+            if (!ok && !s_wasDownload && (s_certStatus || status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED))
+            {
+                std::wstring url = s_navUrl;
+                if (url.empty())
+                {
+                    LPWSTR u = nullptr;
+                    s_page->get_Source(&u);
+                    url = u ? u : L"";
+                    CoTaskMemFree(u);
+                }
+                ToBar(L"{\"t\":\"notice\",\"kind\":\"error\",\"status\":" + std::to_wstring(why) + L",\"url\":" + JsonString(url) + L"}");
+            }
+            s_certStatus = 0;
+            return S_OK;
+        }).Get(), nullptr);
+
+    s_page->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2SourceChangedEventArgs*) -> HRESULT { PageState(); return S_OK; }).Get(), nullptr);
+    s_page->add_HistoryChanged(Callback<ICoreWebView2HistoryChangedEventHandler>(
+        [](ICoreWebView2*, IUnknown*) -> HRESULT { PageState(); return S_OK; }).Get(), nullptr);
+    s_page->add_DocumentTitleChanged(Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
+        [](ICoreWebView2*, IUnknown*) -> HRESULT { PageState(); return S_OK; }).Get(), nullptr);
+
+    s_page->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* a) -> HRESULT { OnPageMessage(a); return S_OK; }).Get(), nullptr);
+
+    // window.open and target=_blank open here, and only when the user clicked.
+    s_page->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* a) -> HRESULT {
+            a->put_Handled(TRUE);
+            BOOL user = FALSE;
+            a->get_IsUserInitiated(&user);
+            LPWSTR u = nullptr;
+            a->get_Uri(&u);
+            std::wstring url = u ? u : L"";
+            CoTaskMemFree(u);
+            if (user) Navigate(url);
+            return S_OK;
+        }).Get(), nullptr);
+
+    // No camera, microphone, location, notifications or anything else for the pages.
+    s_page->add_PermissionRequested(Callback<ICoreWebView2PermissionRequestedEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* a) -> HRESULT {
+            a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+            return S_OK;
+        }).Get(), nullptr);
+
+    ComPtr<ICoreWebView2_4> w4;
+    if (SUCCEEDED(s_page.As(&w4)))
+    {
+        w4->add_DownloadStarting(Callback<ICoreWebView2DownloadStartingEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* a) -> HRESULT {
+                a->put_Cancel(TRUE);
+                a->put_Handled(TRUE);
+                s_wasDownload = true;
+                ComPtr<ICoreWebView2DownloadOperation> op;
+                a->get_DownloadOperation(&op);
+                LPWSTR u = nullptr;
+                if (op) op->get_Uri(&u);
+                ToBar(L"{\"t\":\"notice\",\"kind\":\"download\",\"url\":" + JsonString(u ? u : L"") + L"}");
+                CoTaskMemFree(u);
+                return S_OK;
+            }).Get(), nullptr);
+    }
+
+    // A certificate that cannot be verified: never go on (the page, and anything it loads).
+    ComPtr<ICoreWebView2_14> w14;
+    if (SUCCEEDED(s_page.As(&w14)))
+    {
+        w14->add_ServerCertificateErrorDetected(Callback<ICoreWebView2ServerCertificateErrorDetectedEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2ServerCertificateErrorDetectedEventArgs* a) -> HRESULT {
+                a->put_Action(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL);
+                LPWSTR u = nullptr;
+                a->get_RequestUri(&u);
+                COREWEBVIEW2_WEB_ERROR_STATUS st = COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID;
+                a->get_ErrorStatus(&st);
+                if (u && s_navUrl == u) s_certStatus = (int)st;   // the page itself (not something it loads)
+                CoTaskMemFree(u);
+                return S_OK;
+            }).Get(), nullptr);
+    }
+
+    // The connection's certificate, for the bar's lock sheet (Chromium's own security state).
+    s_page->CallDevToolsProtocolMethod(L"Security.enable", L"{}", nullptr);
+    ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> rx;
+    if (SUCCEEDED(s_page->GetDevToolsProtocolEventReceiver(L"Security.visibleSecurityStateChanged", &rx)))
+    {
+        rx->add_DevToolsProtocolEventReceived(Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* a) -> HRESULT {
+                LPWSTR json = nullptr;
+                a->get_ParameterObjectAsJson(&json);
+                if (json) ToBar(std::wstring(L"{\"t\":\"security\",\"state\":") + json + L"}");
+                CoTaskMemFree(json);
+                return S_OK;
+            }).Get(), nullptr);
+    }
+
+    s_page->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* a) -> HRESULT {
+            COREWEBVIEW2_PROCESS_FAILED_KIND kind;
+            a->get_ProcessFailedKind(&kind);
+            Log(L"page process failed " + std::to_wstring((int)kind));
+            EndSession(false);
+            if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE)
+                s_page->Reload();
+            return S_OK;
+        }).Get(), nullptr);
+
+    // Keys: Esc ends a stereo session, Ctrl+L goes to the address bar.
+    s_pageCtl->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+        [](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* a) -> HRESULT {
+            COREWEBVIEW2_KEY_EVENT_KIND kind;
+            UINT key = 0;
+            a->get_KeyEventKind(&kind);
+            a->get_VirtualKey(&key);
+            if (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) return S_OK;
+            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            if (key == VK_ESCAPE && s_inSession) { a->put_Handled(TRUE); EndSession(true); }
+            else if (ctrl && key == 'L') { a->put_Handled(TRUE); ToBar(L"{\"t\":\"focusAddress\"}"); if (s_barCtl) s_barCtl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); }
+            return S_OK;
+        }).Get(), nullptr);
+
+    ComPtr<ICoreWebView2Controller2> c2;
+    // White under pages that set no background of their own, as in other browsers.
+    if (SUCCEEDED(s_pageCtl.As(&c2))) c2->put_DefaultBackgroundColor({255, 255, 255, 255});
+    Navigate(s_home.empty() ? kAppOrigin + L"/web/home.html" : s_home);
+}
+
+static void SetUpBar()
+{
+    ComPtr<ICoreWebView2Settings> st;
+    s_bar->get_Settings(&st);
+    st->put_AreDevToolsEnabled(s_devtools);
+    st->put_AreDefaultContextMenusEnabled(s_devtools);
+    st->put_IsZoomControlEnabled(FALSE);
+    st->put_IsStatusBarEnabled(FALSE);
+    st->put_AreHostObjectsAllowed(FALSE);
+    ComPtr<ICoreWebView2Settings3> st3;
+    if (SUCCEEDED(st.As(&st3))) st3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
+    ComPtr<ICoreWebView2_3> w3;
+    if (SUCCEEDED(s_bar.As(&w3))) w3->SetVirtualHostNameToFolderMapping(kAppHost, s_webRoot.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS);
+    ComPtr<ICoreWebView2Controller2> c2;
+    if (SUCCEEDED(s_barCtl.As(&c2))) c2->put_DefaultBackgroundColor({255, 32, 33, 36});
+
+    // The bar loads nothing but the app's own pages.
+    s_bar->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* a) -> HRESULT {
+            LPWSTR u = nullptr;
+            a->get_Uri(&u);
+            if (!u || !IsApp(u)) a->put_Cancel(TRUE);
+            CoTaskMemFree(u);
+            return S_OK;
+        }).Get(), nullptr);
+    s_bar->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* a) -> HRESULT { a->put_Handled(TRUE); return S_OK; }).Get(), nullptr);
+    // Only the bar's QR reader may use a camera.
+    // The app's own pages may name the cameras (the QR reader picks one, never the ELF-MN1's).
+    ComPtr<ICoreWebView2_13> b13;
+    ComPtr<ICoreWebView2Profile> bp;
+    ComPtr<ICoreWebView2Profile4> bp4;
+    if (SUCCEEDED(s_bar.As(&b13)) && SUCCEEDED(b13->get_Profile(&bp)) && SUCCEEDED(bp.As(&bp4)))
+        bp4->SetPermissionState(COREWEBVIEW2_PERMISSION_KIND_CAMERA, kAppOrigin.c_str(), COREWEBVIEW2_PERMISSION_STATE_ALLOW, nullptr);
+    s_bar->add_PermissionRequested(Callback<ICoreWebView2PermissionRequestedEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* a) -> HRESULT {
+            COREWEBVIEW2_PERMISSION_KIND kind;
+            a->get_PermissionKind(&kind);
+            LPWSTR u = nullptr;
+            a->get_Uri(&u);
+            bool ok = kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA && u && IsApp(u);
+            CoTaskMemFree(u);
+            a->put_State(ok ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY);
+            return S_OK;
+        }).Get(), nullptr);
+    s_bar->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* a) -> HRESULT {
+            LPWSTR src = nullptr, msg = nullptr;
+            a->get_Source(&src);
+            bool app = src && IsApp(src);
+            CoTaskMemFree(src);
+            if (app && SUCCEEDED(a->TryGetWebMessageAsString(&msg)) && msg) OnBar(msg);
+            CoTaskMemFree(msg);
+            return S_OK;
+        }).Get(), nullptr);
+    s_bar->Navigate((kAppOrigin + L"/web/win/chrome.html" + (s_devtools ? L"?dev=1" : L"")).c_str());
+}
+
+static void MakeWebViews()
+{
+    auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+    options->put_AllowSingleSignOnUsingOSPrimaryAccount(FALSE);
+    // Scroll bars over the page, as on a phone (not Windows' classic ones with arrows).
+    ComPtr<ICoreWebView2EnvironmentOptions8> o8;
+    if (SUCCEEDED(options.As(&o8))) o8->put_ScrollBarStyle(COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY);
+    HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, s_userData.c_str(), options.Get(),
+        Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
+            if (FAILED(hr) || !env)
+            {
+                Log(L"no WebView2 environment");
+                Event("error\tWebView2 Runtime が見つかりません。Microsoft Edge WebView2 ランタイムをインストールしてください。");
+                return S_OK;
+            }
+            s_env = env;
+            env->CreateCoreWebView2Controller(s_hwnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [](HRESULT hr, ICoreWebView2Controller* ctl) -> HRESULT {
+                    if (FAILED(hr) || !ctl) return S_OK;
+                    s_pageCtl = ctl;
+                    ctl->get_CoreWebView2(&s_page);
+                    // Strict tracking prevention for the pages (it also blocks many third-party cookies).
+                    ComPtr<ICoreWebView2_13> w13;
+                    if (SUCCEEDED(s_page.As(&w13)))
+                    {
+                        ComPtr<ICoreWebView2Profile> p;
+                        w13->get_Profile(&p);
+                        ComPtr<ICoreWebView2Profile3> p3;
+                        if (p && SUCCEEDED(p.As(&p3))) p3->put_PreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT);
+                    }
+                    s_env->CreateCoreWebView2Controller(s_hwnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                        [](HRESULT hr, ICoreWebView2Controller* bar) -> HRESULT {
+                            if (FAILED(hr) || !bar) return S_OK;
+                            s_barCtl = bar;
+                            bar->get_CoreWebView2(&s_bar);
+                            SetUpBar();
+                            SetUpPage();
+                            Layout();
+                            return S_OK;
+                        }).Get());
+                    return S_OK;
+                }).Get());
+            return S_OK;
+        }).Get());
+    if (FAILED(hr)) Event("error\tWebView2 を起動できませんでした。");
+}
+
+// ---- capture ---------------------------------------------------------------------------------------
+
+static void StartCapture()
+{
+    try
+    {
+        ComPtr<IDXGIDevice> dxgi;
+        if (!s_device || FAILED(s_device->QueryInterface(IID_PPV_ARGS(&dxgi)))) return;
+        winrt::com_ptr<::IInspectable> inspectable;
+        if (FAILED(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), inspectable.put()))) return;
+        auto device = inspectable.as<wgd::Direct3D11::IDirect3DDevice>();
+        auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+        wgc::GraphicsCaptureItem item{nullptr};
+        winrt::check_hresult(interop->CreateForWindow(s_hwnd, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(item)));
+        auto size = item.Size();
+        auto pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(device, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
+        pool.FrameArrived([device](wgc::Direct3D11CaptureFramePool const& p, winrt::Windows::Foundation::IInspectable const&) {
+            auto frame = p.TryGetNextFrame();
+            if (!frame) return;
+            auto size = frame.ContentSize();
+            std::lock_guard<std::mutex> g(s_frameLock);
+            if (s_latest) s_latest.Close();
+            s_latest = frame;
+            s_frameCount++;
+            if (size.Width != s_poolSize.Width || size.Height != s_poolSize.Height)
+            {
+                s_poolSize = size;
+                p.Recreate(device, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
+            }
+        });
+        auto session = pool.CreateCaptureSession(item);
+        try { session.IsCursorCaptureEnabled(false); } catch (...) {}
+        try { session.IsBorderRequired(false); } catch (...) {}
+        session.StartCapture();
+        std::lock_guard<std::mutex> g(s_frameLock);
+        s_item = item;
+        s_pool = pool;
+        s_session = session;
+        s_poolSize = size;
+    }
+    catch (winrt::hresult_error const& e)
+    {
+        Log(L"capture failed: " + std::wstring(e.message().c_str()));
+        Event("error\tウィンドウの画像を取得できませんでした。");
+    }
+}
+
+static void StopCapture()
+{
+    std::lock_guard<std::mutex> g(s_frameLock);
+    if (s_session) { s_session.Close(); s_session = nullptr; }
+    if (s_pool) { s_pool.Close(); s_pool = nullptr; }
+    if (s_latest) { s_latest.Close(); s_latest = nullptr; }
+    s_item = nullptr;
+}
+
+// ---- the window --------------------------------------------------------------------------------
+
+static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg)
+    {
+    case WM_RUN:
+    {
+        std::deque<std::function<void()>> q;
+        {
+            std::lock_guard<std::mutex> g(s_runLock);
+            q.swap(s_runQueue);
+        }
+        for (auto& f : q) f();
+        return 0;
+    }
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) Layout();
+        return 0;
+    case WM_MOVE:
+    case WM_EXITSIZEMOVE:
+        UpdateCrop();
+        return 0;
+    case WM_DPICHANGED:
+    {
+        RECT* r = (RECT*)lp;
+        SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_GETMINMAXINFO:
+    {
+        auto* mm = (MINMAXINFO*)lp;
+        int dpi = GetDpiForWindow(h);
+        mm->ptMinTrackSize.x = MulDiv(360, dpi, 96);
+        mm->ptMinTrackSize.y = MulDiv(480, dpi, 96);
+        return 0;
+    }
+    case WM_CLOSE:
+        Event("quit");
+        return 0;     // Unity quits, then WebEye_Stop closes the window
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void Thread(int width, int height)
+{
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    WNDCLASSEXW wc{sizeof wc};
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = CreateSolidBrush(RGB(32, 33, 36));
+    wc.lpszClassName = L"MN1BrowserWindow";
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    ExtractIconExW(exe, 0, &wc.hIcon, &wc.hIconSm, 1);
+    RegisterClassExW(&wc);
+
+    // On the main screen (the Unity window is on the ELF-MN1), as tall as fits.
+    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(mon, &mi);
+    UINT dpiX = 96, dpiY = 96;
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    if (HMODULE shcore = LoadLibraryW(L"shcore.dll"))
+        if (auto f = (GetDpiForMonitorFn)GetProcAddress(shcore, "GetDpiForMonitor")) f(mon, 0, &dpiX, &dpiY);
+    RECT work = mi.rcWork;
+    int w = MulDiv(width, dpiX, 96);
+    int h = std::min<int>(MulDiv(height, dpiX, 96), (work.bottom - work.top) * 92 / 100);
+    int x = work.left + (work.right - work.left - w) / 2;
+    int y = work.top + (work.bottom - work.top - h) / 2;
+    s_hwnd = CreateWindowExW(0, wc.lpszClassName, L"MN1 Browser", WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, wc.hInstance, nullptr);
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(s_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+    COLORREF caption = RGB(32, 33, 36);
+    DwmSetWindowAttribute(s_hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof caption);
+    ShowWindow(s_hwnd, SW_SHOWNORMAL);
+    SetForegroundWindow(s_hwnd);
+    UpdateWindow(s_hwnd);
+    MakeWebViews();
+    StartCapture();
+    s_running = true;
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+    {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    StopCapture();
+    s_barCtl.Reset(); s_pageCtl.Reset(); s_bar.Reset(); s_page.Reset(); s_env.Reset();
+    s_running = false;
+}
+
+// ---- Unity's render thread ---------------------------------------------------------------------
+
+static void Retire(IUnknown* p) { if (p) s_retired.push_back(p); }
+
+static void MakeOut(int w, int h)
+{
+    // Views Unity used are let go a while later (WebEyeHost moves to the new one first).
+    while (s_retired.size() > 8) { s_retired.front()->Release(); s_retired.erase(s_retired.begin()); }
+    Retire(s_outSrv);
+    Retire(s_out);
+    s_out = nullptr;
+    s_outSrv = nullptr;
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = w;
+    d.Height = h;
+    d.MipLevels = 0;
+    d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    d.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    if (FAILED(s_device->CreateTexture2D(&d, nullptr, &s_out))) return;
+    D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+    v.Format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;   // the picture is sRGB; the project is linear
+    v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    v.Texture2D.MipLevels = (UINT)-1;
+    s_device->CreateShaderResourceView(s_out, &v, &s_outSrv);
+    s_outW = w;
+    s_outH = h;
+    if (!s_mark[0].t)
+    {
+        D3D11_TEXTURE2D_DESC m{};
+        m.Width = 96;
+        m.Height = 4;
+        m.MipLevels = 1;
+        m.ArraySize = 1;
+        m.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        m.SampleDesc.Count = 1;
+        m.Usage = D3D11_USAGE_STAGING;
+        m.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        for (auto& c : s_mark) s_device->CreateTexture2D(&m, nullptr, &c.t);
+    }
+}
+
+// The page's mark in its canvas's top row: 24 cells of 4x4 pixels, white = 1, lowest bit first.
+// Copied with each new picture and read frames later, once the GPU is done (never waiting for it).
+static void CopyMark(ID3D11DeviceContext* ctx, ID3D11Texture2D* src, const Crop& c)
+{
+    if (!s_mark[0].t || c.w < 96 || c.h < 4) return;
+    MarkCopy& m = s_mark[s_markAt++ & 3];
+    D3D11_BOX box{(UINT)c.x, (UINT)c.y, 0, (UINT)(c.x + 96), (UINT)(c.y + 4), 1};
+    ctx->CopySubresourceRegion(m.t, 0, 0, 0, 0, src, 0, &box);
+    m.event = s_renderEvents;
+    m.pending = true;
+}
+
+static void ReadMarks(ID3D11DeviceContext* ctx)
+{
+    for (auto& m : s_mark)
+    {
+        if (!m.pending) continue;
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if (FAILED(ctx->Map(m.t, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &map))) continue;
+        const BYTE* row = (const BYTE*)map.pData + map.RowPitch * 1;
+        int seq = 0;
+        for (int i = 0; i < 24; i++) if (row[(i * 4 + 2) * 4 + 1] > 127) seq |= 1 << i;
+        ctx->Unmap(m.t, 0);
+        m.pending = false;
+        std::lock_guard<std::mutex> g(s_markLock);
+        if (m.event >= s_seqEvent) { s_seq = seq; s_seqEvent = m.event; }
+    }
+}
+
+static void UNITY_INTERFACE_API OnRenderEvent(int)
+{
+    if (!s_device) return;
+    s_renderEvents++;
+    {
+        ComPtr<ID3D11DeviceContext> ctx;
+        s_device->GetImmediateContext(&ctx);
+        ReadMarks(ctx.Get());
+    }
+    Crop c;
+    ComPtr<ID3D11Texture2D> src;
+    int frame;
+    {
+        std::lock_guard<std::mutex> g(s_frameLock);
+        frame = s_frameCount;
+        if (!s_latest || s_frozen || frame == s_shownFrame) return;
+        c = s_crop;
+        auto access = s_latest.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+        access->GetInterface(IID_PPV_ARGS(&src));
+        if (!src) return;
+        D3D11_TEXTURE2D_DESC d;
+        src->GetDesc(&d);
+        // Keep inside the frame.
+        c.x = std::max(0, c.x);
+        c.y = std::max(0, c.y);
+        c.w = std::min<int>(c.w, (int)d.Width - c.x);
+        c.h = std::min<int>(c.h, (int)d.Height - c.y);
+        if (c.w <= 0 || c.h <= 0) return;
+        ComPtr<ID3D11DeviceContext> ctx;
+        s_device->GetImmediateContext(&ctx);
+        if (!s_out || s_outW != c.w || s_outH != c.h) MakeOut(c.w, c.h);
+        if (!s_out) return;
+        D3D11_BOX box{(UINT)c.x, (UINT)c.y, 0, (UINT)(c.x + c.w), (UINT)(c.y + c.h), 1};
+        ctx->CopySubresourceRegion(s_out, 0, 0, 0, 0, src.Get(), 0, &box);
+        if (c.xr) CopyMark(ctx.Get(), src.Get(), c);
+        s_shownFrame = frame;
+        s_outXr = c.xr;
+        ctx->GenerateMips(s_outSrv);
+    }
+}
+
+static void UNITY_INTERFACE_API OnGraphicsDeviceEvent(UnityGfxDeviceEventType type)
+{
+    if (type == kUnityGfxDeviceEventInitialize)
+    {
+        auto* d3d = s_unity->Get<IUnityGraphicsD3D11>();
+        s_device = d3d ? d3d->GetDevice() : nullptr;
+        // Capture uses the device from its own threads.
+        ComPtr<ID3D10Multithread> mt;
+        if (s_device && SUCCEEDED(s_device->QueryInterface(IID_PPV_ARGS(&mt)))) mt->SetMultithreadProtected(TRUE);
+    }
+    else if (type == kUnityGfxDeviceEventShutdown)
+    {
+        s_device = nullptr;
+    }
+}
+
+// ---- what Unity calls ------------------------------------------------------------------------------
+
+extern "C" {
+
+void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unity)
+{
+    s_unity = unity;
+    auto* g = unity->Get<IUnityGraphics>();
+    g->RegisterDeviceEventCallback(OnGraphicsDeviceEvent);
+    OnGraphicsDeviceEvent(kUnityGfxDeviceEventInitialize);
+}
+
+void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginUnload()
+{
+    if (s_unity) s_unity->Get<IUnityGraphics>()->UnregisterDeviceEventCallback(OnGraphicsDeviceEvent);
+}
+
+// home: the first page (empty: the app's home); webRoot: StreamingAssets (served as the app's
+// origin); userData: WebView2's profile folder; devtools: development builds only.
+UNITY_INTERFACE_EXPORT bool WebEye_Start(const char* home, const char* webRoot, const char* userData, bool devtools)
+{
+    if (s_thread.joinable()) return true;
+    s_home = Widen(home);
+    s_webRoot = Widen(webRoot);
+    s_userData = Widen(userData);
+    s_devtools = devtools;
+    std::wstring shim = ReadFileText(s_webRoot + L"\\mn1\\win-shim.js");
+    std::wstring xr = ReadFileText(s_webRoot + L"\\mn1\\mn1xr.js");
+    if (shim.empty() || xr.empty()) return false;
+    s_shim = shim + L"\n" + xr;
+    s_thread = std::thread(Thread, 460, 920);
+    return true;
+}
+
+UNITY_INTERFACE_EXPORT void WebEye_Stop()
+{
+    if (!s_thread.joinable()) return;
+    if (s_hwnd) Run([] { DestroyWindow(s_hwnd); });
+    s_thread.join();
+    s_hwnd = nullptr;
+}
+
+UNITY_INTERFACE_EXPORT void WebEye_Js(const char* script)
+{
+    std::wstring s = Widen(script);
+    Run([s] { if (s_page) s_page->ExecuteScript(s.c_str(), nullptr); });
+}
+
+// For the bar's ELF-MN1 sheet: a JSON object.
+UNITY_INTERFACE_EXPORT void WebEye_Status(const char* json)
+{
+    std::wstring s = Widen(json);
+    Run([s] { ToBar(s); });
+}
+
+// The next event for Unity (quit, connect, session\t0|1, error\t...): its length, 0 if none.
+UNITY_INTERFACE_EXPORT int WebEye_Poll(char* buffer, int size)
+{
+    std::lock_guard<std::mutex> g(s_eventLock);
+    if (s_events.empty()) return 0;
+    std::string e = s_events.front();
+    s_events.pop_front();
+    int n = std::min<int>((int)e.size(), size - 1);
+    memcpy(buffer, e.data(), n);
+    buffer[n] = 0;
+    return n;
+}
+
+UNITY_INTERFACE_EXPORT UnityRenderingEvent WebEye_RenderEvent() { return OnRenderEvent; }
+
+// The picture Unity shows: its view, size, whether it is a stereo canvas, and how many window
+// frames have arrived.
+UNITY_INTERFACE_EXPORT void* WebEye_Picture(int* w, int* h, int* xr, int* frames)
+{
+    std::lock_guard<std::mutex> g(s_frameLock);
+    *w = s_outW;
+    *h = s_outH;
+    *xr = s_outXr ? 1 : 0;
+    *frames = s_shownFrame;
+    return s_outSrv;
+}
+
+// The newest mark read (0: none since the last call) and the render event (counted from 1) whose
+// picture carried it.
+UNITY_INTERFACE_EXPORT int WebEye_Mark(int* event)
+{
+    std::lock_guard<std::mutex> g(s_markLock);
+    *event = s_seqEvent;
+    int s = s_seq;
+    s_seq = 0;
+    return s;
+}
+
+}  // extern "C"

@@ -196,6 +196,7 @@
       const w = world();
       const layer = this.renderState.baseLayer;
       if (!w || !layer) return;
+      layer._keepSize();
       const n = this.renderState.depthNear, f = this.renderState.depthFar;
       const views = [eyeView('left', w.l, w.lb, w.rb, w.lu, n, f), eyeView('right', w.r, w.lb, w.rb, w.lu, n, f)];
       const head = RigidTransform.of(mul(add(w.l, w.r), 0.5), views[0].transform._q);
@@ -237,10 +238,18 @@
       this._attach(session);
     }
     static getNativeFramebufferScaleFactor() { return 1; }
-    get framebufferWidth() { return this._canvas.width; }
-    get framebufferHeight() { return this._canvas.height; }
+    // The size the session gave the canvas: pages (three.js's setPixelRatio, a resize handler) may
+    // change the canvas's own size meanwhile, and _frame puts it back.
+    get framebufferWidth() { return this._size ? this._size.w : this._canvas.width; }
+    get framebufferHeight() { return this._size ? this._size.h : this._canvas.height; }
+    _keepSize() {
+      const c = this._canvas, s = this._size;
+      if (!s) return;
+      if (c.width !== s.w) c.width = s.w;
+      if (c.height !== s.h) c.height = s.h;
+    }
     getViewport(view) {
-      const w = this._canvas.width, h = this._canvas.height;
+      const w = this.framebufferWidth, h = this.framebufferHeight;
       return { x: view.eye === 'right' ? Math.floor(w / 2) : 0, y: 0, width: Math.floor(w / 2), height: h };
     }
     // The canvas laid at the top of the page: both eyes side by side, each with the panel's shape.
@@ -267,6 +276,7 @@
       const px = { x: (r.left - ox) * k, y: (r.top - oy) * k, w: Math.round(r.width * k), h: Math.round(r.height * k) };
       c.width = px.w;
       c.height = px.h;
+      this._size = { w: px.w, h: px.h };
       send({ t: 'begin', x: px.x, y: px.y, w: px.w, h: px.h });
     }
     _detach() {
@@ -276,6 +286,7 @@
       for (const e of this._extras) e.remove();
       if (s.style === null) c.removeAttribute('style'); else c.setAttribute('style', s.style);
       if (s.parent) s.parent.insertBefore(c, s.next && s.next.parentNode === s.parent ? s.next : null);
+      this._size = null;
       c.width = s.width;
       c.height = s.height;
       this._saved = null;

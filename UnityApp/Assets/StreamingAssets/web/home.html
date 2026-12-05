@@ -45,7 +45,7 @@ const home = window.MN1Home;
 const tiles = document.getElementById('tiles');
 
 function host(url) {
-  try { const u = new URL(url); return u.hostname === 'appassets.androidplatform.net' ? 'MN1 Browser' : u.hostname.replace(/^www\./, ''); }
+  try { const u = new URL(url); return u.origin === location.origin ? 'MN1 Browser' : u.hostname.replace(/^www\./, ''); }
   catch (_) { return url; }
 }
 

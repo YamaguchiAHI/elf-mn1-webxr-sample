@@ -56,6 +56,41 @@ public static class WebEyeBuild
         Debug.Log($"[WebEyeBuild] Android build {report.summary.result}: {report.summary.totalErrors} errors -> {Path.GetFullPath(ApkPath)}");
         if (Application.isBatchMode) EditorApplication.Exit(report.summary.result == BuildResult.Succeeded ? 0 : 1);
     }
+
+    // Windows: this window goes on the ELF-MN1 (Sony's plugin places it), the browser is a window of
+    // its own on the PC's screen (Plugins/x86_64/WebEyeWin.dll, built from Native/WebEyeWin).
+    const string ExePath = "Build/Windows/MN1Browser.exe";
+
+    [MenuItem("MN1 Browser/Build Windows")]
+    public static void BuildWindows()
+    {
+        if (!File.Exists(ScenePath)) MakeScene();
+        var standalone = NamedBuildTarget.Standalone;
+        PlayerSettings.productName = "MN1 Browser";
+        PlayerSettings.companyName = "Akemori Soft";
+        var icon = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/WebEye/AppIcon.png");
+        if (icon != null) PlayerSettings.SetIcons(NamedBuildTarget.Unknown, new[] { icon }, IconKind.Any);
+        PlayerSettings.SetApplicationIdentifier(standalone, "com.ahi.mn1browser");
+        PlayerSettings.SetScriptingBackend(standalone, ScriptingImplementation.Mono2x);
+        // The browser's picture reaches Unity as a Direct3D 11 texture.
+        PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
+        PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 });
+        // It keeps drawing while the browser window has the focus.
+        PlayerSettings.runInBackground = true;
+        PlayerSettings.visibleInBackground = true;
+        PlayerSettings.forceSingleInstance = true;
+        Directory.CreateDirectory(Path.GetDirectoryName(ExePath));
+        var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+        {
+            scenes = new[] { ScenePath },
+            locationPathName = ExePath,
+            target = BuildTarget.StandaloneWindows64,
+            targetGroup = BuildTargetGroup.Standalone,
+            options = Application.isBatchMode && System.Environment.GetEnvironmentVariable("MN1_DEV_BUILD") == "1" ? BuildOptions.Development : BuildOptions.None,
+        });
+        Debug.Log($"[WebEyeBuild] Windows build {report.summary.result}: {report.summary.totalErrors} errors -> {Path.GetFullPath(ExePath)}");
+        if (Application.isBatchMode) EditorApplication.Exit(report.summary.result == BuildResult.Succeeded ? 0 : 1);
+    }
 }
 
 // Copies ../WebSamples into Assets/StreamingAssets/samples before each build.

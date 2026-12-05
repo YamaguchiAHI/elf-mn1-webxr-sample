@@ -35,3 +35,7 @@ Thumbs.db
 # Written by the Unity Test Framework at build time
 UnityApp/Assets/Resources/PerformanceTestRun*
 UnityApp/Assets/Resources.meta
+
+# Windows native plugin: the WebView2 SDK (fetched by build.ps1) and objects
+UnityApp/Native/WebEyeWin/packages/
+UnityApp/Native/WebEyeWin/obj/

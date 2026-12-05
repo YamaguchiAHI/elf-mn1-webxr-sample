@@ -109,8 +109,13 @@ lean(25);
 
 // A preview outside the stereo display: a camera where a viewer sits.
 const camera = new THREE.PerspectiveCamera(40, 1, 0.005, 10);
-camera.position.set(0, 0.22, 0.33);
-camera.lookAt(0, -0.01, 0);
+function placeCamera() {
+  camera.position.set(0, 0.22, 0.33);
+  camera.lookAt(0, -0.01, 0);
+  camera.aspect = canvas.clientWidth / Math.max(canvas.clientHeight, 1);
+  camera.updateProjectionMatrix();
+}
+placeCamera();
 
 function resize() {
   const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -120,6 +125,8 @@ function resize() {
     camera.updateProjectionMatrix();
   }
 }
+// In a session three.js gives this camera the eyes' place and projection; afterwards it is put back.
+renderer.xr.addEventListener('sessionend', placeCamera);
 
 renderer.setAnimationLoop(t => {
   if (!renderer.xr.isPresenting) resize();
@@ -152,7 +159,7 @@ if (window.MN1 && navigator.xr) {
 // Why a session did not start, for the user.
 function whyNot(e) {
   if (e.name === 'NotAllowedError') return '立体表示が許可されませんでした。';
-  if (window.MN1 && !MN1.panel) return 'ELF-MN1 が接続されていません。メニューの「ELF-MN1」から接続してください。';
+  if (window.MN1 && !MN1.panel) return 'ELF-MN1 が接続されていません。アプリの ELF-MN1 ボタンで接続を確かめてください。';
   return '立体表示を始められませんでした（' + e.message + '）';
 }
 
